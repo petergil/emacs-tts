@@ -34,24 +34,32 @@
   (json-read-from-string
    (th-tts--openai-payload backend "hi" (list :voice voice :speed 1 :format "wav"))))
 
-(defun th-tts-test--done-process (callback &optional err)
-  "Return a short-lived process whose sentinel calls CALLBACK with ERR."
-  (make-process :name "th-tts-test-stub" :command '("true") :noquery t
-                :sentinel (lambda (_p _e) (funcall callback err))))
+(defun th-tts-test--done-process (callback &optional command)
+  "Run COMMAND (default \"true\"); its sentinel calls CALLBACK like real ones.
+That is, with nil when it finished and the event otherwise (e.g. killed)."
+  (make-process :name "th-tts-test-stub" :command (or command '("true")) :noquery t
+                :sentinel (lambda (_p event)
+                            (funcall callback (unless (string= event "finished\n")
+                                                (string-trim event))))))
 
 (cl-defstruct (th-tts-test-stub (:include th-tts-backend)
                                 (:constructor th-tts-test-stub-create))
   "A backend recording the settings of each request."
-  (requests nil))
+  (requests nil)
+  (command nil :documentation "Command standing in for synthesis; nil for \"true\"."))
 
-(cl-defmethod th-tts-generate ((backend th-tts-test-stub) text _file settings callback)
-  "Record TEXT and SETTINGS in BACKEND, then succeed via CALLBACK."
+(cl-defmethod th-tts-generate ((backend th-tts-test-stub) text file settings callback)
+  "Record TEXT and SETTINGS in BACKEND, write FILE, then report to CALLBACK."
   (push (cons text settings) (th-tts-test-stub-requests backend))
-  (th-tts-test--done-process callback))
+  (with-temp-file file (insert "not really audio"))
+  (th-tts-test--done-process callback (th-tts-test-stub-command backend)))
+
+(defvar th-tts-test--play-command nil
+  "Command standing in for playback; nil for \"true\".")
 
 (defun th-tts-test--stub-play (_file callback)
-  "Stub frontend: finish playing at once, calling CALLBACK."
-  (th-tts-test--done-process callback))
+  "Stub frontend: run `th-tts-test--play-command', then call CALLBACK."
+  (th-tts-test--done-process callback th-tts-test--play-command))
 
 (defmacro th-tts-test--with-session-env (&rest body)
   "Run BODY with a fresh session state, the stub frontend and globals restored."
@@ -202,6 +210,161 @@
       (should (equal (funcall sort-fn (list "b" "c" "a")) '("a" "b" "c"))))
     (should (member "[American English] [Female] Heart"
                     (all-completions "" table)))))
+
+;;;; Temporary files
+
+(defun th-tts-test--session-files ()
+  "The current session's directory and the chunk files recorded in it."
+  (let ((s th-tts--current-session))
+    (cons (th-tts--session-dir s)
+          (delq nil (mapcar #'th-tts--chunk-file (th-tts--session-chunks s))))))
+
+(ert-deftest th-tts-test-stop-deletes-session-files ()
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (let ((src (current-buffer)))
+          (with-temp-buffer (should (th-tts-test--run-session src))))
+        (pcase-let ((`(,dir . ,files) (th-tts-test--session-files)))
+          (should (th-tts--own-temp-directory-p dir))
+          (should (= (length files) 3))
+          (dolist (f files)
+            (should (file-exists-p f))
+            (should (file-in-directory-p f dir)))
+          ;; played to the end: files kept for replaying
+          (should (file-directory-p dir))
+          (th-tts-stop)
+          (should-not (file-exists-p dir))
+          (should-not (th-tts--session-dir th-tts--current-session)))))))
+
+(ert-deftest th-tts-test-new-read-deletes-previous-files ()
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (should (th-tts-test--run-session (current-buffer)))
+        (let ((old-dir (car (th-tts-test--session-files))))
+          (should (file-directory-p old-dir))
+          (should (th-tts-test--run-session (current-buffer)))
+          (should-not (file-exists-p old-dir))
+          (should (file-directory-p (car (th-tts-test--session-files)))))))))
+
+(ert-deftest th-tts-test-exit-hook-deletes-files ()
+  (should (memq #'th-tts--delete-session-files-on-exit kill-emacs-hook))
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (should (th-tts-test--run-session (current-buffer)))
+        (let ((dir (car (th-tts-test--session-files))))
+          (th-tts--delete-session-files-on-exit)
+          (should-not (file-exists-p dir)))))))
+
+(ert-deftest th-tts-test-delete-guard ()
+  "Only th-tts-* directories directly in `temporary-file-directory' are deleted."
+  (let* ((outside (make-temp-file "th-tts-guard-" t
+                                  nil nil))
+         (parent (make-temp-file "guard-parent-" t))
+         (nested (expand-file-name "th-tts-nested" parent))
+         (unprefixed (make-temp-file "other-" t))
+         (link (expand-file-name (format "th-tts-link-%s" (random 1000000))
+                                 temporary-file-directory)))
+    (make-directory nested)
+    (make-symbolic-link unprefixed link)
+    (unwind-protect
+        (progn
+          (should (th-tts--own-temp-directory-p outside))
+          (should-not (th-tts--own-temp-directory-p nested))
+          (should-not (th-tts--own-temp-directory-p unprefixed))
+          (should-not (th-tts--own-temp-directory-p link))
+          (should-not (th-tts--own-temp-directory-p temporary-file-directory))
+          (should-not (th-tts--own-temp-directory-p "/"))
+          (should-not (th-tts--own-temp-directory-p nil))
+          ;; a session pointing elsewhere: refused, logged, left alone
+          (let ((s (th-tts--session-create '(("x" 1 2)) (current-buffer))))
+            (setf (th-tts--session-dir s) nested)
+            (th-tts--session-delete-files s)
+            (should (file-directory-p nested))
+            (should-not (th-tts--session-dir s))
+            (with-current-buffer th-tts-log-buffer-name
+              (should (string-search (format "refusing to delete unexpected directory %S" nested)
+                                     (buffer-string))))))
+      (delete-file link)
+      (delete-directory outside t)
+      (delete-directory parent t)
+      (delete-directory unprefixed t))))
+
+;;;; Cancelled processes are not errors
+
+(defmacro th-tts-test--capturing-messages (var &rest body)
+  "Run BODY, collecting the echo-area messages it shows in VAR."
+  (declare (indent 1))
+  `(let ((,var nil))
+     (cl-letf* ((orig (symbol-function 'message))
+                ((symbol-function 'message)
+                 (lambda (fmt &rest args)
+                   (when fmt (push (apply #'format fmt args) ,var))
+                   (apply orig fmt args))))
+       ,@body)))
+
+(defun th-tts-test--errors (messages)
+  "The TTS error MESSAGES among those collected."
+  (cl-remove-if-not (lambda (m) (string-prefix-p "TTS: Error" m)) messages))
+
+(ert-deftest th-tts-test-stop-while-requesting-is-silent ()
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"
+                                                          :command '("sleep" "10")))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (th-tts-test--capturing-messages msgs
+          (th-tts-read)
+          (should (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'requesting))
+          (th-tts-stop)
+          (accept-process-output nil 0.2)
+          (should-not (th-tts-test--errors msgs))
+          (should (cl-notany (lambda (c) (eq (th-tts--chunk-status c) 'error))
+                             (th-tts--session-chunks th-tts--current-session))))))))
+
+(ert-deftest th-tts-test-pause-next-stop-while-playing-are-silent ()
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+          (th-tts-test--play-command '("sleep" "10")))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (th-tts-test--capturing-messages msgs
+          (th-tts-read)
+          (should (th-tts-test--wait
+                   (lambda () (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'playing))
+                   5))
+          (th-tts-pause)
+          (accept-process-output nil 0.2)
+          (should (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'ready))
+          (should (eq (th-tts--session-status th-tts--current-session) 'paused))
+          (th-tts-play)
+          (th-tts-next)
+          (accept-process-output nil 0.2)
+          (should (= (th-tts--session-current-chunk-index th-tts--current-session) 1))
+          (should (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'ready))
+          (should (eq (th-tts--chunk-status (th-tts--session-chunk 1)) 'playing))
+          (th-tts-stop)
+          (accept-process-output nil 0.2)
+          (should-not (th-tts-test--errors msgs)))))))
+
+(ert-deftest th-tts-test-real-errors-still-reported ()
+  "A request that fails on its own is still an error."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"
+                                                          :command '("false")))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (th-tts-test--capturing-messages msgs
+          (th-tts-read)
+          (should (th-tts-test--wait
+                   (lambda () (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'error))
+                   5))
+          (should (th-tts-test--errors msgs)))))))
 
 ;;;; Integration with live servers
 

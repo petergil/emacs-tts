@@ -222,7 +222,51 @@ Call CALLBACK with error or nil when playback finishes."
   (current-chunk-index 0 :documentation "Index of currently playing chunk.")
   (status 'playing :documentation "playing | paused | stopped. Indicates session status.")
   (buffer nil :documentation "Buffer where TTS is playing; settings are read from it.")
-  (chunks nil :type vector :documentation "Vector of `th-tts--chunk'."))
+  (chunks nil :type vector :documentation "Vector of `th-tts--chunk'.")
+  (dir nil :documentation "Temporary directory holding the session's audio files.
+Created on first use by `th-tts--session-directory', deleted with all its
+files by `th-tts--session-delete-files'."))
+
+(defun th-tts--session-directory (session)
+  "Return SESSION's temporary directory for audio files, creating it if needed."
+  (or (th-tts--session-dir session)
+      (setf (th-tts--session-dir session)
+            (make-temp-file (format "th-tts-%s-" (th-tts--session-id session)) t))))
+
+(defun th-tts--own-temp-directory-p (dir)
+  "Return non-nil if DIR looks like a session directory made by th-tts.
+That is, a real directory (not a symlink) named th-tts-* directly inside
+variable `temporary-file-directory'.  Guards the recursive delete against a
+corrupted or unexpected path."
+  (and (stringp dir)
+       (file-directory-p dir)
+       (not (file-symlink-p (directory-file-name dir)))
+       (string-prefix-p "th-tts-" (file-name-nondirectory (directory-file-name dir)))
+       (file-equal-p (file-name-directory (directory-file-name dir))
+                     temporary-file-directory)))
+
+(defun th-tts--session-delete-files (session)
+  "Delete SESSION's temporary directory and the audio files in it.
+Refuses, with a log entry, if the directory is not one th-tts made."
+  (when-let* ((dir (th-tts--session-dir session)))
+    (setf (th-tts--session-dir session) nil)
+    (cond ((not (file-exists-p dir)))
+          ((not (th-tts--own-temp-directory-p dir))
+           (th-tts--log "th-tts--session-delete-files"
+                        (format "refusing to delete unexpected directory %S" dir)))
+          (t (condition-case err
+                 (delete-directory dir t)
+               (file-error
+                (th-tts--log "th-tts--session-delete-files"
+                             (format "could not delete %s: %s"
+                                     dir (error-message-string err)))))))))
+
+(defun th-tts--delete-session-files-on-exit ()
+  "Delete the current session's audio files; for `kill-emacs-hook'."
+  (when th-tts--current-session
+    (th-tts--session-delete-files th-tts--current-session)))
+
+(add-hook 'kill-emacs-hook #'th-tts--delete-session-files-on-exit)
 
 (defun th-tts--current-session-active-p ()
   "Return t when a current session exists and it has not been stopped."
@@ -316,20 +360,26 @@ stopped."
             settings (th-tts--resolve-settings backend)))
     (let* ((chunk-text (th-tts--chunk-text chunk))
            (chunk-index (th-tts--chunk-index chunk))
-           (temp-file (make-temp-file (format "th-tts-%s-%d-"
-                                              (th-tts--session-id session)
-                                              chunk-index)
-                                      nil (concat "." (plist-get settings :format)))))
+           ;; In the session's directory, deleted when the session stops
+           (temp-file (make-temp-file (expand-file-name
+                                       (format "%d-" chunk-index)
+                                       (th-tts--session-directory session))
+                                      nil (concat "." (plist-get settings :format))))
+           proc)
       (th-tts--log "th-tts--chunk-generate-audio"
                    (format "Requesting chunk %d from %s with %S..."
                            chunk-index (th-tts-backend-name backend) settings))
       (setf (th-tts--chunk-file chunk) temp-file
             (th-tts--chunk-status chunk) 'requesting
-            (th-tts--chunk-request-proc chunk)
+            proc
             (th-tts-generate
              backend chunk-text temp-file settings
              (lambda (err)
-               (when (eq session th-tts--current-session)
+               ;; Act only if this request is still the chunk's request:
+               ;; `th-tts--chunk-stop' clears it before killing the process,
+               ;; so a cancelled request is not reported as a failure.
+               (when (and (eq session th-tts--current-session)
+                          (eq proc (th-tts--chunk-request-proc chunk)))
                  (setf (th-tts--chunk-request-proc chunk) nil)
                  (cond
                   (err
@@ -348,15 +398,20 @@ stopped."
                                         chunk-index))
                    (when (= chunk-index (th-tts--session-current-chunk-index session))
                      (th-tts-play))))
-                 (th-tts--session-process-next-chunk))))))))
+                 (th-tts--session-process-next-chunk))))
+            (th-tts--chunk-request-proc chunk) proc))))
 
 (defun th-tts--chunk-play (chunk)
   "Play the audio file associated with CHUNK using the current TTS frontend."
   (let* ((session th-tts--current-session)
          (play-function (alist-get th-tts-frontend th-tts-frontend-play-function-alist))
+         proc
          (callback
           (lambda (err)
-            (when (eq session th-tts--current-session)
+            ;; As in `th-tts--chunk-generate-audio': ignore playback that
+            ;; `th-tts--chunk-stop' cancelled (pause, next, prev, stop).
+            (when (and (eq session th-tts--current-session)
+                       (eq proc (th-tts--chunk-audio-proc chunk)))
               (setf (th-tts--chunk-audio-proc chunk) nil)
               (th-tts--chunk-cleanup-overlay chunk)
               (cond
@@ -376,7 +431,8 @@ stopped."
                                             (let ((overlay (make-overlay beg end buffer)))
                                               (overlay-put overlay 'face 'th-tts-highlight)
                                               overlay))
-            (th-tts--chunk-audio-proc chunk) (funcall play-function file callback))
+            proc (funcall play-function file callback)
+            (th-tts--chunk-audio-proc chunk) proc)
       ;; Ensure the playing chunk is visible in its window if possible
       (when (and th-tts-enable-autoscroll (buffer-live-p buffer))
         (when-let* ((win (get-buffer-window buffer t)))
@@ -386,17 +442,22 @@ stopped."
               (recenter 3))))))))
 
 (defun th-tts--chunk-stop (chunk)
-  "Stop any ongoing processes for CHUNK and reset its status appropriately."
+  "Stop any ongoing processes for CHUNK and reset its status appropriately.
+The chunk forgets the process before it is killed: `delete-process' runs
+the process sentinel, and the callbacks ignore processes their chunk no
+longer refers to."
   (th-tts--chunk-cleanup-overlay chunk)
   (pcase (th-tts--chunk-status chunk)
     ('requesting
-     (delete-process (th-tts--chunk-request-proc chunk))
-     (setf (th-tts--chunk-request-proc chunk) nil)
-     (setf (th-tts--chunk-status chunk) 'pending))
+     (let ((proc (th-tts--chunk-request-proc chunk)))
+       (setf (th-tts--chunk-request-proc chunk) nil
+             (th-tts--chunk-status chunk) 'pending)
+       (when (processp proc) (delete-process proc))))
     ('playing
-     (delete-process (th-tts--chunk-audio-proc chunk))
-     (setf (th-tts--chunk-audio-proc chunk) nil)
-     (setf (th-tts--chunk-status chunk) 'ready))))
+     (let ((proc (th-tts--chunk-audio-proc chunk)))
+       (setf (th-tts--chunk-audio-proc chunk) nil
+             (th-tts--chunk-status chunk) 'ready)
+       (when (processp proc) (delete-process proc))))))
 
 (defun th-tts--play-chunk-at (index)
   "Plays the chunk at INDEX as long as it's ready.
@@ -617,11 +678,15 @@ available."
             (th-tts-enable-automode (th-tts-mode 1))))))
 
 (defun th-tts-stop ()
-  "Stop the current TTS session if one is active."
+  "Stop the current TTS session if one is active, and delete its audio files.
+A stopped session cannot be resumed, so its files are no longer needed.  A
+session that has played to the end keeps its files for replaying until it
+is stopped, which `th-tts-read' also does before starting a new one."
   (interactive)
   (when (th-tts--current-session-active-p)
     (setf (th-tts--session-status th-tts--current-session) 'stopped)
     (mapc #'th-tts--chunk-stop (th-tts--session-chunks th-tts--current-session))
+    (th-tts--session-delete-files th-tts--current-session)
     (when (called-interactively-p 'interactive)
       (message "TTS: Session stopped."))
     (th-tts--update-header-line)))
