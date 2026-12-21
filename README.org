@@ -1,44 +1,65 @@
-#+TITLE: tts.el - Text-to-Speech (TTS) in Emacs
+#+TITLE: th-tts.el - Text-to-Speech (TTS) in Emacs
 
-This package provides Text-to-Speech (TTS) functionality for Emacs, enabling
-users to convert textual content into audio playback. It supports streaming TTS
-by splitting text into sentences and processing them sequentially, allowing for
-smooth audio generation and playback without blocking Emacs.
+A fork of [[https://github.com/DiogoDoreto/emacs-tts][tts.el]] with pluggable
+backends, renamed to =th-tts= so it can be installed alongside upstream.
 
-[[https://github.com/user-attachments/assets/c5dd8fa8-80d5-48a3-b5c0-bfacc6bf8e04][TTS demo video]]
+It converts text in Emacs into speech. Text is split into sentences that are
+synthesized and played one after another, without blocking Emacs.
+
+[[https://github.com/user-attachments/assets/c5dd8fa8-80d5-48a3-b5c0-bfacc6bf8e04][TTS demo video]] (of upstream tts.el)
 
 ** Usage
 
-To use this package, first ensure the required external dependencies are
-available: a TTS backend server (by default, Kokoro running in a Podman
-container) and an audio player (by default, ffplay). Start the backend server
-using =tts-kokoro-start-server=, which launches a local Kokoro TTS service on
-the configured port (=tts-kokoro-port= - default 8880).  Select text in a
-buffer and call =tts-read= to initiate TTS playback; it handles the entire
-region or buffer if no region is active. You may also provide a string
-argument to it instead.  Stop ongoing playback with =tts-stop=.  Customize
-voices and speed using =tts-kokoro-set-voice= and =tts-kokoro-set-speed=;
-prefix arguments make settings buffer-local.  Customize the port via
-=tts-kokoro-port=.  Logs and process outputs appear in the =*tts-log*= buffer
-for debugging.  If =tts-enable-automode= is non-nil (the default), =tts-mode=
-will be automatically enabled when starting playback to display a header-line
-with progress and controls. Otherwise, you can manually enable =tts-mode= if
-desired.
+You need a TTS server and an audio player (by default =ffplay=). Servers are
+configured as backend instances in =th-tts-backends=; the first one is used
+until you pick another with =th-tts-select-backend=. The defaults are:
+
+- Kokoro-FastAPI on =http://127.0.0.1:8880= (=th-tts-make-kokoro-fastapi=)
+- lemonade serving Kokoro on =http://localhost:13305= (=th-tts-make-lemonade=)
+
+For example:
+
+#+begin_src emacs-lisp
+(setq th-tts-backends
+      (list (th-tts-make-lemonade)
+            (th-tts-make-lemonade-voice-design :model "MOSS-TTS-Local")
+            (th-tts-make-kokoro-fastapi
+             :start-command '("podman" "run" "--replace" "--name" "kokoro-tts"
+                              "-d" "-p=8880:8880"
+                              "ghcr.io/remsky/kokoro-fastapi-cpu:latest"))))
+#+end_src
+
+If the backend in use has a =:start-command=, =th-tts-start-server= starts its
+server and reports when it is healthy; otherwise start the server however you
+like.
+
+Call =th-tts-read= to read the region, the whole buffer, or a string argument,
+and =th-tts-stop= to stop. Change the voice and speed with =th-tts-set-voice=
+and =th-tts-set-speed=; with a prefix argument the setting is buffer-local.
+Voice and speed are read from the buffer being read for every sentence, so a
+change during a session applies to sentences not yet synthesized. Logs and
+process output go to the =*th-tts-log*= buffer. If =th-tts-enable-automode= is
+non-nil (the default), =th-tts-mode= is enabled when playback starts, showing a
+header line with progress and backend, voice and speed controls.
 
 ** Extension
 
-To extend this package, add new backends by defining generation functions (e.g.,
-like =tts--kokoro-generate-audio=) and updating
-=tts-backend-generate-function-alist=. Similarly, for frontends, define playback
-functions (e.g., like =tts--ffplay-play-audio=) and update
-=tts-frontend-play-function-alist=. Ensure new backends and frontends implement
-the expected callback interface for asynchronous processing.  For
-backend-specific UI controls in the header line, define a UI function (e.g.,
-like =tts--kokoro-ui-controls=) and update
-=tts-backend-ui-controls-function-alist=. For preprocessing, define
-transformation functions (e.g., like =tts--preprocess-org-links=) and add them
-to =tts-preprocessing-functions=.  These apply per sentence before TTS
-generation.
+Backends are =cl-defstruct= types derived from =th-tts-backend=, with methods on
+the generic functions in =th-tts-backend.el= (=th-tts-generate= at least). Any
+OpenAI-compatible =/v1/audio/speech= server only needs a =th-tts-openai=
+instance (=th-tts-openai-create=). For audio players, define a function like
+=th-tts--ffplay-play-audio= and add it to =th-tts-frontend-play-function-alist=.
+To transform text before synthesis, add functions to
+=th-tts-preprocessing-functions=; they apply per sentence.
+
+** Tests
+
+#+begin_src sh
+emacs -Q --batch -L . -l th-tts-test.el -f ert-run-tests-batch-and-exit
+#+end_src
+
+Tests tagged =:integration= use the live servers at the default URLs and are
+skipped when those are unreachable.
 
 ** Links
 
@@ -48,9 +69,8 @@ And its packaging into a container is provided by: https://github.com/remsky/Kok
 
 ** Installation
 
-Download =tts.el= and place it in your =load-path=.
-
-Alternatively, follow your package manager instructions to add a GitHub recipe.
+Put =th-tts.el= and =th-tts-backend.el= in your =load-path= and
+=(require 'th-tts)=.
 
 ** License
 
