@@ -5,9 +5,9 @@
 
 ;; Author: Diogo Doreto <diogo@doreto.com.br>
 ;; Maintainer: Peter Gille
-;; Version: 2.0.0
+;; Version: 2.0.1
 ;; Keywords: convenience languages multimedia tools
-;; Package-Requires: ((emacs "29.1"))
+;; Package-Requires: ((emacs "31.1"))
 
 ;; This program is free software: you can redistribute it and/or modify
 ;; it under the terms of the GNU General Public License as published by
@@ -51,6 +51,7 @@
 
 ;;; Changelog:
 
+;; - 2.0.1: Require Emacs 31.1, the only version tested.
 ;; - 2.0.0: Fork as th-tts.  Backends are `cl-defstruct' instances with
 ;;          generic functions (th-tts-backend.el); Kokoro-FastAPI and
 ;;          lemonade are presets of one OpenAI-compatible backend.  Voice
@@ -551,11 +552,8 @@ text, and empty input selects the backend's default voice."
           (if voices
               (let* ((alist (mapcar (lambda (v) (cons (th-tts-format-voice backend v) v))
                                     voices))
-                     (table (lambda (string predicate action)
-                              (if (eq action 'metadata)
-                                  `(metadata (display-sort-function
-                                              . ,(lambda (cands) (sort cands #'string<))))
-                                (complete-with-action action alist string predicate)))))
+                     (table (completion-table-with-metadata
+                             alist `((display-sort-function . ,#'sort)))))
                 (alist-get (completing-read
                             (format "Select %s voice (currently %s): " scope
                                     (and current (th-tts-format-voice backend current)))

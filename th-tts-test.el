@@ -167,24 +167,41 @@
   (th-tts-test--with-session-env
     (let* ((stub (th-tts-test-stub-create :name "stub" :voices '("v1" "v2")
                                           :default-voice "v1"))
-           (th-tts-backends (list stub))
-           (src (generate-new-buffer "th-tts-test-src")))
-      (unwind-protect
-          (progn
-            (with-current-buffer src
-              (insert th-tts-test--text)
-              (setq-local th-tts-voice "v2")
-              (setq-local th-tts-speed 0.8))
-            (with-temp-buffer           ; read from a different current buffer
-              (should (th-tts-test--run-session src)))
-            (let ((reqs (reverse (th-tts-test-stub-requests stub))))
-              (should (equal (mapcar #'car reqs)
-                             '("The first sentence." "The second sentence."
-                               "The third and last sentence.")))
-              (dolist (r reqs)
-                (should (equal (plist-get (cdr r) :voice) "v2"))
-                (should (equal (plist-get (cdr r) :speed) 0.8)))))
-        (kill-buffer src)))))
+           (th-tts-backends (list stub)))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (setq-local th-tts-voice "v2")
+        (setq-local th-tts-speed 0.8)
+        (let ((src (current-buffer)))
+          (with-temp-buffer             ; read from a different current buffer
+            (should (th-tts-test--run-session src))))
+        (let ((reqs (reverse (th-tts-test-stub-requests stub))))
+          (should (equal (mapcar #'car reqs)
+                         '("The first sentence." "The second sentence."
+                           "The third and last sentence.")))
+          (dolist (r reqs)
+            (should (equal (plist-get (cdr r) :voice) "v2"))
+            (should (equal (plist-get (cdr r) :speed) 0.8))))))))
+
+(ert-deftest th-tts-test-set-voice ()
+  "Voice completion shows formatted names, sorted, and stores the voice id."
+  (let ((th-tts-backends (list (th-tts-make-lemonade)))
+        (th-tts-current-backend nil)
+        (th-tts-voice nil)
+        table)
+    (cl-letf (((symbol-function 'completing-read)
+               (lambda (_prompt tbl &rest _)
+                 (setq table tbl)
+                 "[British English] [Male] George")))
+      (with-temp-buffer
+        (th-tts-set-voice t)
+        (should (equal th-tts-voice "bm_george"))))
+    (should-not th-tts-voice)
+    (let ((sort-fn (completion-metadata-get (completion-metadata "" table nil)
+                                            'display-sort-function)))
+      (should (equal (funcall sort-fn (list "b" "c" "a")) '("a" "b" "c"))))
+    (should (member "[American English] [Female] Heart"
+                    (all-completions "" table)))))
 
 ;;;; Integration with live servers
 
@@ -237,21 +254,18 @@
   :tags '(:integration)
   (skip-unless (th-tts-test--reachable-p "http://127.0.0.1:8880/health"))
   (th-tts-test--with-session-env
-    (let ((th-tts-backends (list (th-tts-make-kokoro-fastapi)))
-          (src (generate-new-buffer "th-tts-test-src")))
-      (unwind-protect
-          (progn
-            (with-current-buffer src
-              (insert th-tts-test--text)
-              (setq-local th-tts-voice "bm_george"))
-            (with-temp-buffer
-              (should (th-tts-test--run-session src)))
-            (cl-loop for c across (th-tts--session-chunks th-tts--current-session)
-                     do (should (eq (th-tts--chunk-status c) 'ready))
-                     do (should (> (file-attribute-size
-                                    (file-attributes (th-tts--chunk-file c)))
-                                   1000))))
-        (kill-buffer src)))))
+    (let ((th-tts-backends (list (th-tts-make-kokoro-fastapi))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (setq-local th-tts-voice "bm_george")
+        (let ((src (current-buffer)))
+          (with-temp-buffer
+            (should (th-tts-test--run-session src))))
+        (cl-loop for c across (th-tts--session-chunks th-tts--current-session)
+                 do (should (eq (th-tts--chunk-status c) 'ready))
+                 do (should (> (file-attribute-size
+                                (file-attributes (th-tts--chunk-file c)))
+                               1000)))))))
 
 (provide 'th-tts-test)
 ;;; th-tts-test.el ends here
