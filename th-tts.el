@@ -113,8 +113,9 @@ argument sets it buffer-locally."
   :type '(alist :key-type symbol :value-type function)
   :group 'th-tts)
 
-(defcustom th-tts-preprocessing-functions '(th-tts--preprocess-org-links)
-  "List of functions to preprocess TTS text per sentence.
+(defcustom th-tts-preprocessing-functions
+  '(th-tts--preprocess-collapse-whitespace th-tts--preprocess-org-links)
+  "List of functions to preprocess TTS text per sentence, applied in order.
 Each function takes a string (sentence text) and returns the transformed string."
   :type '(repeat function)
   :group 'th-tts)
@@ -286,9 +287,17 @@ Refuses, with a log entry, if the directory is not one th-tts made."
 
 ;;;; Pre-processing
 
+(defun th-tts--preprocess-collapse-whitespace (text)
+  "Replace each run of whitespace in TEXT, newlines included, with one space.
+A sentence wrapped over several lines otherwise reaches the server with
+newlines in it, and some servers pause at each: lemonade's Kokoro added
+about 0.35 s per line break, Kokoro-FastAPI none (2026-12-22).  Run it
+before `th-tts--preprocess-org-links', whose pattern does not cross lines."
+  (replace-regexp-in-string (rx (+ (any " \t\n\r\f"))) " " text))
+
 (defun th-tts--preprocess-org-links (text)
   "Replace `org-mode' links [[url][description]] with description in TEXT."
-  (replace-regexp-in-string (rx "[[" (+? nonl) "][" (group (+? nonl)) "]")
+  (replace-regexp-in-string (rx "[[" (+? nonl) "][" (group (+? nonl)) "]]")
                             "\\1" text))
 
 (defun th-tts--split-into-sentences (beg end)

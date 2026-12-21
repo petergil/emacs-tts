@@ -220,6 +220,21 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
     (should (equal (th-tts--split-into-sentences (point-min) (point-max))
                    '(("One." 1 5) ("Two." 7 11))))))
 
+(ert-deftest th-tts-test-org-links ()
+  (should (equal (th-tts--preprocess-org-links
+                  "see [[https://example.org][a link]] and [[x][another]].")
+                 "see a link and another.")))
+
+(ert-deftest th-tts-test-wrapped-sentence-is-one-line ()
+  "A sentence wrapped over lines is sent without newlines, still highlighted whole."
+  (should (equal (th-tts--preprocess-collapse-whitespace "a\n  b \t\n\nc  d")
+                 "a b c d"))
+  (with-temp-buffer
+    (insert "First line of a sentence,\n   wrapped onto [[https://example.org][a\nlink]] here.")
+    (should (equal (th-tts--split-into-sentences (point-min) (point-max))
+                   `(("First line of a sentence, wrapped onto a link here."
+                      1 ,(point-max)))))))
+
 ;;;; Reading a paragraph
 
 (defconst th-tts-test--paragraphs
