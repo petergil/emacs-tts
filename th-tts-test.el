@@ -211,6 +211,74 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
     (should (member "[American English] [Female] Heart"
                     (all-completions "" table)))))
 
+;;;; Sentence splitting
+
+(ert-deftest th-tts-test-split-trailing-whitespace ()
+  "Trailing whitespace yields no chunk of its own."
+  (with-temp-buffer
+    (insert "One.  Two.\n\n  \n")
+    (should (equal (th-tts--split-into-sentences (point-min) (point-max))
+                   '(("One." 1 5) ("Two." 7 11))))))
+
+;;;; Reading a paragraph
+
+(defconst th-tts-test--paragraphs
+  "First para.  Still the first.\n\nSecond para.  Also second.\n\nThird para.\n"
+  "Three paragraphs.")
+
+(defun th-tts-test--chunk-texts ()
+  "The texts of the current session's chunks."
+  (mapcar #'th-tts--chunk-text (th-tts--session-chunks th-tts--current-session)))
+
+(ert-deftest th-tts-test-paragraph-bounds ()
+  (with-temp-buffer
+    (text-mode)
+    (insert th-tts-test--paragraphs)
+    (cl-flet ((para-at (re &optional at-start)
+                (goto-char (point-min))
+                (re-search-forward re)
+                (when at-start (goto-char (match-beginning 0)))
+                (pcase-let ((`(,beg . ,end) (th-tts--paragraph-bounds)))
+                  (string-trim (buffer-substring-no-properties beg end)))))
+      (should (equal (para-at "Still") "First para.  Still the first."))
+      (should (equal (para-at "First" t) "First para.  Still the first."))
+      (should (equal (para-at "the first\\.") "First para.  Still the first."))
+      (should (equal (para-at "Also") "Second para.  Also second."))
+      ;; on the blank line between paragraphs: the next one
+      (should (equal (para-at "first\\.\n") "Second para.  Also second."))
+      (goto-char (point-max))
+      (should (equal (para-at "\\'") "Third para.")))))
+
+(ert-deftest th-tts-test-read-paragraph ()
+  "Only the paragraph at point is read, even with an active region."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--paragraphs)
+        (goto-char (point-min))
+        (search-forward "Also")
+        (let ((transient-mark-mode t))
+          (push-mark (point-min) t t)     ; active region over other text
+          (th-tts-read-paragraph)
+          (should (equal (th-tts-test--chunk-texts)
+                         '("Second para." "Also second.")))
+          (should (region-active-p)))))))
+
+(ert-deftest th-tts-test-read-paragraph-button ()
+  "The header line has a Read Paragraph button next to Read Buffer that works."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--paragraphs)
+        (goto-char (point-min))
+        (search-forward "Third")
+        (let* ((left (car (th-tts--header-line-format)))
+               (pos (string-search "[Read Paragraph]" left)))
+          (should (string-match-p (rx "[Read Buffer] [Read Paragraph]")
+                                  (substring-no-properties left)))
+          (button-activate (cons left pos) t)
+          (should (equal (th-tts-test--chunk-texts) '("Third para."))))))))
+
 ;;;; Temporary files
 
 (defun th-tts-test--session-files ()

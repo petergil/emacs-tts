@@ -37,7 +37,8 @@
 ;; th-tts-backend.el) and pick one with `th-tts-select-backend'.  If the
 ;; backend has a start command, `th-tts-start-server' launches its server;
 ;; otherwise run the server however you like.  Call `th-tts-read' to read
-;; the region, the buffer, or a string, and `th-tts-stop' to stop.  Change
+;; the region, the buffer, or a string, `th-tts-read-paragraph' to read the
+;; paragraph at point, and `th-tts-stop' to stop.  Change
 ;; the voice and speed with `th-tts-set-voice' and `th-tts-set-speed'; a
 ;; prefix argument makes the setting buffer-local.  Logs and process output
 ;; go to the *th-tts-log* buffer.  If `th-tts-enable-automode' is non-nil,
@@ -307,7 +308,9 @@ Each sentence if returned as (text beg end)."
                 (skip-chars-forward " \t\n\r" sentence-end)
                 (setq actual-beg (point))
                 (goto-char sentence-end)
-                (skip-chars-backward " \t\n\r" sentence-beg)
+                ;; Not past actual-beg: a whitespace-only segment must
+                ;; trim to "", not to itself with beg > end
+                (skip-chars-backward " \t\n\r" actual-beg)
                 (setq actual-end (point)))
               (let ((text (buffer-substring-no-properties actual-beg actual-end)))
                 (dolist (func th-tts-preprocessing-functions)
@@ -546,6 +549,10 @@ changed from the header line apply to the current buffer only."
                       (propertize " /TTS/ " 'face 'bold)
                       (buttonize (format "[Read %s]" (if (use-region-p) "Region" "Buffer"))
                                  (lambda (_) (th-tts-read)))
+                      " "
+                      (buttonize "[Read Paragraph]"
+                                 (lambda (_) (th-tts-read-paragraph))
+                                 nil "Read the paragraph at point")
                       (when (and (not (eq status 'stopped))
                                  (> total 0))
                         (concat " | "
@@ -661,21 +668,45 @@ available."
       (setq-local th-tts-enable-automode t)
       (erase-buffer)
       (insert text))
-    (let* ((beg (if (use-region-p) (region-beginning) (point-min)))
-           (end (if (use-region-p) (region-end) (point-max)))
-           (sentences (th-tts--split-into-sentences beg end)))
+    (let ((beg (if (use-region-p) (region-beginning) (point-min)))
+          (end (if (use-region-p) (region-end) (point-max))))
       (when (use-region-p)
         (deactivate-mark))
-      (unless sentences
-        (user-error "TTS: No text to speak"))
-      (th-tts-stop)
-      (setq th-tts--current-session (th-tts--session-create sentences (current-buffer)))
-      (message "TTS: Session %s started with %d chunk(s)."
-               (th-tts--session-id th-tts--current-session)
-               (length (th-tts--session-chunks th-tts--current-session)))
-      (th-tts--session-maybe-request-next-chunk)
-      (cond (th-tts-mode (th-tts--update-header-line))
-            (th-tts-enable-automode (th-tts-mode 1))))))
+      (th-tts--read-range beg end))))
+
+(defun th-tts--paragraph-bounds ()
+  "Return (BEG . END) of the paragraph at point.
+Paragraphs are as the major mode defines them for `forward-paragraph'.
+On a blank line between paragraphs this is the next paragraph, at the end
+of the buffer the last one."
+  (save-excursion
+    (let* ((end (progn (forward-paragraph) (point)))
+           (beg (progn (backward-paragraph) (point))))
+      (cons beg end))))
+
+;;;###autoload
+(defun th-tts-read-paragraph ()
+  "Read out loud the paragraph at point.
+See `th-tts--paragraph-bounds' for which paragraph that is.  An active
+region is ignored."
+  (interactive)
+  (pcase-let ((`(,beg . ,end) (th-tts--paragraph-bounds)))
+    (th-tts--read-range beg end)))
+
+(defun th-tts--read-range (beg end)
+  "Start a session reading the current buffer from BEG to END.
+Stops the current session first."
+  (let ((sentences (th-tts--split-into-sentences beg end)))
+    (unless sentences
+      (user-error "TTS: No text to speak"))
+    (th-tts-stop)
+    (setq th-tts--current-session (th-tts--session-create sentences (current-buffer)))
+    (message "TTS: Session %s started with %d chunk(s)."
+             (th-tts--session-id th-tts--current-session)
+             (length (th-tts--session-chunks th-tts--current-session)))
+    (th-tts--session-maybe-request-next-chunk)
+    (cond (th-tts-mode (th-tts--update-header-line))
+          (th-tts-enable-automode (th-tts-mode 1)))))
 
 (defun th-tts-stop ()
   "Stop the current TTS session if one is active, and delete its audio files.
