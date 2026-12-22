@@ -235,6 +235,41 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
                    `(("First line of a sentence, wrapped onto a link here."
                       1 ,(point-max)))))))
 
+(ert-deftest th-tts-test-sentence-end-double-space ()
+  "`th-tts-sentence-end-double-space' decides where sentences end."
+  (cl-flet ((chunks (text buffer-setting option)
+              (with-temp-buffer
+                (insert text)
+                (setq-local sentence-end-double-space buffer-setting)
+                (let ((th-tts-sentence-end-double-space option))
+                  (mapcar #'car (th-tts--split-into-sentences (point-min) (point-max)))))))
+    (let ((single "This is one. Dr. Who is two. This is three.")
+          (double "This is one.  Dr. Who is two.  This is three."))
+      ;; `buffer' follows the buffer-local setting
+      (should (equal (chunks single nil 'buffer)
+                     '("This is one." "Dr." "Who is two." "This is three.")))
+      (should (equal (chunks single t 'buffer) (list single)))
+      ;; nil and t override it either way
+      (should (equal (chunks single t nil)
+                     '("This is one." "Dr." "Who is two." "This is three.")))
+      (should (equal (chunks single nil t) (list single)))
+      ;; double-spaced text splits only at sentence ends with t
+      (should (equal (chunks double nil t)
+                     '("This is one." "Dr. Who is two." "This is three."))))))
+
+(ert-deftest th-tts-test-read-sentence-single-spaced ()
+  "`th-tts-read-sentence' follows the option too."
+  (with-temp-buffer
+    (insert "This is one. This is two. This is three.")
+    (goto-char (point-min))
+    (search-forward "is two")
+    (cl-flet ((sentence (option)
+                (let ((th-tts-sentence-end-double-space option))
+                  (pcase-let ((`(,beg . ,end) (th-tts--sentence-bounds)))
+                    (buffer-substring-no-properties beg end)))))
+      (should (equal (sentence nil) "This is two."))
+      (should (equal (sentence t) "This is one. This is two. This is three.")))))
+
 ;;;; Reading a paragraph
 
 (defconst th-tts-test--paragraphs

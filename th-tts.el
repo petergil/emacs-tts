@@ -121,6 +121,33 @@ Each function takes a string (sentence text) and returns the transformed string.
   :type '(repeat function)
   :group 'th-tts)
 
+(defcustom th-tts-sentence-end-double-space 'buffer
+  "Whether a sentence ends only at a period followed by two spaces.
+This decides where text is split into chunks, and which sentence
+`th-tts-read-sentence' reads.
+- `buffer': use `sentence-end-double-space' of the buffer being read,
+  as editing commands like \\[forward-sentence] do there.
+- nil: a single space after a period ends a sentence.  Suits most text
+  not written in Emacs; abbreviations such as \"e.g.\" or \"Dr.\" are
+  then split off as sentences of their own.
+- t: two spaces are needed (or the end of a line).  Single-spaced text
+  is then read a paragraph, not a sentence, at a time.
+Has no effect in a buffer that sets the variable `sentence-end' to its
+own regexp, which `sentence-end-double-space' does not influence."
+  :type '(choice (const :tag "As the buffer's `sentence-end-double-space'" buffer)
+                 (const :tag "One space ends a sentence" nil)
+                 (const :tag "Two spaces end a sentence" t))
+  :group 'th-tts)
+
+(defmacro th-tts--with-sentence-rules (&rest body)
+  "Run BODY with sentences ending as `th-tts-sentence-end-double-space' says."
+  (declare (indent 0) (debug t))
+  `(let ((sentence-end-double-space
+          (if (eq th-tts-sentence-end-double-space 'buffer)
+              sentence-end-double-space
+            th-tts-sentence-end-double-space)))
+     ,@body))
+
 (defface th-tts-highlight
   '((t (:inherit highlight)))
   "Face for highlighting sentences being spoken by TTS."
@@ -304,30 +331,32 @@ before `th-tts--preprocess-org-links', whose pattern does not cross lines."
 
 (defun th-tts--split-into-sentences (beg end)
   "Split the text between BEG and END into a list of sentences.
-Each sentence if returned as (text beg end)."
+Each sentence is returned as (text beg end).  Sentences end as
+`th-tts-sentence-end-double-space' says."
   (let (sentences)
-    (save-excursion
-      (goto-char beg)
-      (while (< (point) end)
-        (let ((sentence-beg (point)))
-          (forward-sentence)
-          (let ((sentence-end (min (point) end)))
-            (let ((actual-beg sentence-beg)
-                  (actual-end sentence-end))
-              (save-excursion
-                (goto-char sentence-beg)
-                (skip-chars-forward " \t\n\r" sentence-end)
-                (setq actual-beg (point))
-                (goto-char sentence-end)
-                ;; Not past actual-beg: a whitespace-only segment must
-                ;; trim to "", not to itself with beg > end
-                (skip-chars-backward " \t\n\r" actual-beg)
-                (setq actual-end (point)))
-              (let ((text (buffer-substring-no-properties actual-beg actual-end)))
-                (dolist (func th-tts-preprocessing-functions)
-                  (setq text (funcall func text)))
-                (when (> (length text) 0)
-                  (push (list text actual-beg actual-end) sentences))))))))
+    (th-tts--with-sentence-rules
+      (save-excursion
+        (goto-char beg)
+        (while (< (point) end)
+          (let ((sentence-beg (point)))
+            (forward-sentence)
+            (let ((sentence-end (min (point) end)))
+              (let ((actual-beg sentence-beg)
+                    (actual-end sentence-end))
+                (save-excursion
+                  (goto-char sentence-beg)
+                  (skip-chars-forward " \t\n\r" sentence-end)
+                  (setq actual-beg (point))
+                  (goto-char sentence-end)
+                  ;; Not past actual-beg: a whitespace-only segment must
+                  ;; trim to "", not to itself with beg > end
+                  (skip-chars-backward " \t\n\r" actual-beg)
+                  (setq actual-end (point)))
+                (let ((text (buffer-substring-no-properties actual-beg actual-end)))
+                  (dolist (func th-tts-preprocessing-functions)
+                    (setq text (funcall func text)))
+                  (when (> (length text) 0)
+                    (push (list text actual-beg actual-end) sentences)))))))))
     (nreverse sentences)))
 
 ;;;; Processing
@@ -745,12 +774,14 @@ of the buffer the last one."
 
 (defun th-tts--sentence-bounds (&optional previous)
   "Return (BEG . END) of the sentence at point.
-Sentences are as `forward-sentence' sees them, the same as when text is
-split into chunks.  Between two sentences, including right after one's
-final punctuation and across a paragraph break, this is the next
-sentence, or with PREVIOUS non-nil the previous one.  At the end of the
-buffer it is the last one."
-  (th-tts--unit-bounds #'forward-sentence #'backward-sentence previous))
+Sentences are as `forward-sentence' sees them under
+`th-tts-sentence-end-double-space', the same as when text is split into
+chunks.  Between two sentences, including right after one's final
+punctuation and across a paragraph break, this is the next sentence, or
+with PREVIOUS non-nil the previous one.  At the end of the buffer it is
+the last one."
+  (th-tts--with-sentence-rules
+    (th-tts--unit-bounds #'forward-sentence #'backward-sentence previous)))
 
 ;;;###autoload
 (defun th-tts-read-paragraph ()

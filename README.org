@@ -43,6 +43,12 @@ process output go to the =*th-tts-log*= buffer. If =th-tts-enable-automode= is
 non-nil (the default), =th-tts-mode= is enabled when playback starts, showing a
 header line with progress and backend, voice and speed controls.
 
+Text is read sentence by sentence. Where a sentence ends follows
+=th-tts-sentence-end-double-space=: by default the buffer's
+=sentence-end-double-space=, under which (Emacs's default) a period needs two
+spaces after it. Set it to =nil= for single-spaced text, or that text is read a
+paragraph at a time.
+
 ** Extension
 
 Backends are =cl-defstruct= types derived from =th-tts-backend=, with methods on
