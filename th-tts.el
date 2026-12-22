@@ -37,8 +37,9 @@
 ;; th-tts-backend.el) and pick one with `th-tts-select-backend'.  If the
 ;; backend has a start command, `th-tts-start-server' launches its server;
 ;; otherwise run the server however you like.  Call `th-tts-read' to read
-;; the region, the buffer, or a string, `th-tts-read-paragraph' to read the
-;; paragraph at point, and `th-tts-stop' to stop.  Change
+;; the region, the buffer, or a string, `th-tts-read-paragraph' and
+;; `th-tts-read-sentence' to read the paragraph or sentence at point, and
+;; `th-tts-stop' to stop.  Change
 ;; the voice and speed with `th-tts-set-voice' and `th-tts-set-speed'; a
 ;; prefix argument makes the setting buffer-local.  Logs and process output
 ;; go to the *th-tts-log* buffer.  If `th-tts-enable-automode' is non-nil,
@@ -683,15 +684,42 @@ available."
         (deactivate-mark))
       (th-tts--read-range beg end))))
 
+(defun th-tts--unit-bounds (forward backward &optional previous)
+  "Return (BEG . END) of the text unit at point.
+FORWARD moves to the end of a unit, BACKWARD to its start, e.g.
+`forward-paragraph' and `backward-paragraph'.  Inside a unit, including
+at its very start, this is that unit.  Between two units it is the next
+one, or with PREVIOUS non-nil the previous one, if there is one.  At the
+end of the buffer it is the last one."
+  (save-excursion
+    (let* ((pt (point))
+           (end (progn (funcall forward) (point)))
+           (beg (progn (funcall backward) (point))))
+      (if (or (not previous) (<= beg pt))
+          (cons beg end)
+        ;; Point is in the gap before the next unit.  Going backward first
+        ;; finds the start of the previous one; this is not done from inside
+        ;; a unit, where at its start it would skip to the one before.
+        (goto-char pt)
+        (let* ((beg (progn (funcall backward) (point)))
+               (end (progn (funcall forward) (point))))
+          (cons beg end))))))
+
 (defun th-tts--paragraph-bounds ()
   "Return (BEG . END) of the paragraph at point.
 Paragraphs are as the major mode defines them for `forward-paragraph'.
 On a blank line between paragraphs this is the next paragraph, at the end
 of the buffer the last one."
-  (save-excursion
-    (let* ((end (progn (forward-paragraph) (point)))
-           (beg (progn (backward-paragraph) (point))))
-      (cons beg end))))
+  (th-tts--unit-bounds #'forward-paragraph #'backward-paragraph))
+
+(defun th-tts--sentence-bounds (&optional previous)
+  "Return (BEG . END) of the sentence at point.
+Sentences are as `forward-sentence' sees them, the same as when text is
+split into chunks.  Between two sentences, including right after one's
+final punctuation and across a paragraph break, this is the next
+sentence, or with PREVIOUS non-nil the previous one.  At the end of the
+buffer it is the last one."
+  (th-tts--unit-bounds #'forward-sentence #'backward-sentence previous))
 
 ;;;###autoload
 (defun th-tts-read-paragraph ()
@@ -700,6 +728,17 @@ See `th-tts--paragraph-bounds' for which paragraph that is.  An active
 region is ignored."
   (interactive)
   (pcase-let ((`(,beg . ,end) (th-tts--paragraph-bounds)))
+    (th-tts--read-range beg end)))
+
+;;;###autoload
+(defun th-tts-read-sentence (&optional previous)
+  "Read out loud the sentence at point.
+When point is between sentences, e.g. right after one's final punctuation
+or across a paragraph break, read the next sentence, or with prefix
+argument PREVIOUS the previous one.  See `th-tts--sentence-bounds'.  An
+active region is ignored."
+  (interactive "P")
+  (pcase-let ((`(,beg . ,end) (th-tts--sentence-bounds previous)))
     (th-tts--read-range beg end)))
 
 (defun th-tts--read-range (beg end)

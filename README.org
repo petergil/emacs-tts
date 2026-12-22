@@ -34,8 +34,8 @@ server and reports when it is healthy; otherwise start the server however you
 like.
 
 Call =th-tts-read= to read the region, the whole buffer, or a string argument,
-=th-tts-read-paragraph= to read the paragraph at point, and =th-tts-stop= to
-stop. Change the voice and speed with =th-tts-set-voice=
+=th-tts-read-paragraph= and =th-tts-read-sentence= to read the paragraph or
+sentence at point, and =th-tts-stop= to stop. Change the voice and speed with =th-tts-set-voice=
 and =th-tts-set-speed=; with a prefix argument the setting is buffer-local.
 Voice and speed are read from the buffer being read for every sentence, so a
 change during a session applies to sentences not yet synthesized. Logs and

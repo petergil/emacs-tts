@@ -294,6 +294,76 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
           (button-activate (cons left pos) t)
           (should (equal (th-tts-test--chunk-texts) '("Third para."))))))))
 
+;;;; Reading a sentence
+
+(defconst th-tts-test--sentences
+  "First one here.  Second one\nwraps a line.  Third one.\n\nNew para sentence.  Last one.\n"
+  "Sentences, one wrapped, over two paragraphs.")
+
+(ert-deftest th-tts-test-sentence-bounds ()
+  "Which sentence is read, without and with the prefix argument."
+  (dolist (mode '(text-mode org-mode))
+    (with-temp-buffer
+      (funcall mode)
+      (insert "  " th-tts-test--sentences)
+      ;; (DESCRIPTION REGEXP AT-MATCH-START WITHOUT-PREFIX WITH-PREFIX)
+      (pcase-dolist
+          (`(,desc ,re ,at-start ,plain ,prev)
+           '(("leading whitespace" "\\`" nil "First one here." "First one here.")
+             ("start of first" "First" t "First one here." "First one here.")
+             ("middle of first" "one here" nil "First one here." "First one here.")
+             ("start of second" "Second" t
+              "Second one\nwraps a line." "Second one\nwraps a line.")
+             ("wrapped second, line 2" "wraps" nil
+              "Second one\nwraps a line." "Second one\nwraps a line.")
+             ("right after a period" "here\\." nil
+              "Second one\nwraps a line." "First one here.")
+             ("between sentences" "here\\. " nil
+              "Second one\nwraps a line." "First one here.")
+             ("end of a paragraph" "Third one\\." nil
+              "New para sentence." "Third one.")
+             ("blank line between paragraphs" "Third one\\.\n" nil
+              "New para sentence." "Third one.")
+             ("start of a paragraph" "New" t
+              "New para sentence." "New para sentence.")
+             ("end of buffer" "\\'" nil "Last one." "Last one.")))
+        (goto-char (point-min))
+        (re-search-forward re)
+        (when at-start (goto-char (match-beginning 0)))
+        (dolist (case `((nil . ,plain) (t . ,prev)))
+          (pcase-let ((`(,beg . ,end) (th-tts--sentence-bounds (car case))))
+            (should (equal (list mode desc (car case)
+                                 (string-trim (buffer-substring-no-properties beg end)))
+                           (list mode desc (car case) (cdr case))))))))))
+
+(ert-deftest th-tts-test-read-sentence ()
+  "Only the sentence at point is read, as one chunk, even with an active region."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--sentences)
+        (goto-char (point-min))
+        (search-forward "wraps")
+        (let ((transient-mark-mode t))
+          (push-mark (point-min) t t)
+          (th-tts-read-sentence)
+          (should (equal (th-tts-test--chunk-texts) '("Second one wraps a line.")))
+          (should (region-active-p)))))))
+
+(ert-deftest th-tts-test-read-sentence-prefix ()
+  "With a prefix argument, point right after a sentence reads that sentence."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--sentences)
+        (goto-char (point-min))
+        (search-forward "Third one.")
+        (call-interactively #'th-tts-read-sentence)
+        (should (equal (th-tts-test--chunk-texts) '("New para sentence.")))
+        (let ((current-prefix-arg '(4)))
+          (call-interactively #'th-tts-read-sentence))
+        (should (equal (th-tts-test--chunk-texts) '("Third one.")))))))
+
 ;;;; Temporary files
 
 (defun th-tts-test--session-files ()
