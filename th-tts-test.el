@@ -351,6 +351,75 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
         (should (equal (buffer-substring-no-properties beg end)
                        "Dr. Who met Mr. Smith."))))))
 
+;;;; Splitting a long first chunk
+
+(defun th-tts-test--first-split (text &optional max)
+  "Chunks of TEXT after splitting the first, with maximum MAX.
+MAX defaults to 40; `none' stands for nil."
+  (with-temp-buffer
+    (insert text)
+    (let ((th-tts-first-chunk-max-length (pcase max ('nil 40) ('none nil) (_ max)))
+          (th-tts-sentence-end-double-space nil))
+      (mapcar (pcase-lambda (`(,text ,beg ,end))
+                ;; the positions match the text they stand for
+                (should (equal (buffer-substring beg end) text))
+                text)
+              (th-tts--split-first-chunk
+               (th-tts--split-into-sentences (point-min) (point-max)))))))
+
+(ert-deftest th-tts-test-split-first-chunk ()
+  (pcase-dolist
+      (`(,text . ,chunks)
+       '(;; split at the last comma in reach, only the first sentence
+         ("One two three four, five six seven, eight nine ten eleven twelve. Short, then, more text here and more and more."
+          "One two three four, five six seven," "eight nine ten eleven twelve."
+          "Short, then, more text here and more and more.")
+         ;; semicolons, colons and spaced dashes count, hyphens do not
+         ("A sentence with well-known parts — and a dash in it here."
+          "A sentence with well-known parts —" "and a dash in it here.")
+         ("Here is a long list of things: apples and pears and plums."
+          "Here is a long list of things:" "apples and pears and plums.")
+         ;; short enough: unchanged
+         ("Short, sentence." "Short, sentence.")
+         ;; no boundary in reach: unchanged
+         ("A long sentence without any commas at all in it, finally."
+          "A long sentence without any commas at all in it, finally.")
+         ;; a boundary too close to the start is not used
+         ("Well, this sentence has its only comma right at the start."
+          "Well, this sentence has its only comma right at the start.")
+         ;; a comma in a number is not a boundary
+         ("It cost 1,000,000 crowns and some more, they said later."
+          "It cost 1,000,000 crowns and some more," "they said later.")))
+    (should (equal (cons text (th-tts-test--first-split text))
+                   (cons text chunks))))
+  ;; nil disables it
+  (should (equal (th-tts-test--first-split "One two three four, five six seven, eight nine." 'none)
+                 '("One two three four, five six seven, eight nine."))))
+
+(ert-deftest th-tts-test-split-first-chunk-org-link ()
+  "A comma inside an Org link is not a split point."
+  (with-temp-buffer
+    (insert "See [[https://example.com][this page, and that]] for some more details here.")
+    (let ((th-tts-first-chunk-max-length 45))
+      (should (equal (mapcar #'car (th-tts--split-first-chunk
+                                    (th-tts--split-into-sentences (point-min) (point-max))))
+                     '("See this page, and that for some more details here."))))))
+
+(ert-deftest th-tts-test-split-first-chunk-session ()
+  "Reading starts with the short piece, and highlighting covers each piece."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+          (th-tts-first-chunk-max-length 40)
+          (th-tts-sentence-end-double-space nil))
+      (ert-with-test-buffer (:name "src")
+        (insert "One two three four, five six seven, eight nine ten eleven twelve. Next.")
+        (th-tts-read)
+        (should (equal (mapcar #'th-tts--chunk-text
+                               (th-tts--session-chunks th-tts--current-session))
+                       '("One two three four, five six seven,"
+                         "eight nine ten eleven twelve." "Next.")))
+        (th-tts-stop)))))
+
 ;;;; Pronunciations
 
 (ert-deftest th-tts-test-pronunciations ()

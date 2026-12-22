@@ -52,6 +52,10 @@ spaces after it. Set it to =nil= for single-spaced text, or that text is read a
 paragraph at a time. Abbreviations such as "Dr." or "t.ex." do not end a
 sentence; extend =th-tts-abbreviations= with the ones you need.
 
+Playback starts once the first sentence has been synthesized, and the rest are
+synthesized while it plays. A long first sentence is split at a comma or similar
+so that playback starts sooner; see =th-tts-first-chunk-max-length=.
+
 To fix a word the voice gets wrong, or to expand an abbreviation, add it to
 =th-tts-pronunciations=:
 

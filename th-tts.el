@@ -138,6 +138,20 @@ Each function takes a string (sentence text) and returns the transformed string.
   :type '(repeat function)
   :group 'th-tts)
 
+(defcustom th-tts-first-chunk-max-length 100
+  "Split a first sentence longer than this many characters, or nil.
+Playback waits for the first sentence to be synthesized; the following
+ones are synthesized while it plays.  The wait grows with its length:
+about 0.4 s for 25 characters, 0.9 s for 90 and 3 to 4.6 s for 320, on
+lemonade and Kokoro-FastAPI on a CPU (2026-12-22).  A longer first
+sentence is therefore split at its last comma, semicolon, colon or
+spaced dash within this many characters of its start, so that a short
+piece is heard sooner.  It is not split if there is no such place.
+Intonation does not carry across the split, which may be audible."
+  :type '(choice (natnum :tag "Characters")
+                 (const :tag "Never split" nil))
+  :group 'th-tts)
+
 (defcustom th-tts-sentence-end-double-space 'buffer
   "Whether a sentence ends only at a period followed by two spaces.
 This decides where text is split into chunks, and which sentence
@@ -466,10 +480,29 @@ To be matched with `case-fold-search' nil and the standard syntax table."
                  match))
            text t t))))))
 
+(defun th-tts--chunk-entry (beg end)
+  "Return (text beg end) for the buffer text from BEG to END, or nil.
+The positions are trimmed of surrounding whitespace, and the text is
+passed through `th-tts-preprocessing-functions'.  Nil if no text is left."
+  (save-excursion
+    (goto-char beg)
+    (skip-chars-forward " \t\n\r" end)
+    (let ((actual-beg (point)))
+      (goto-char end)
+      ;; Not past actual-beg: a whitespace-only segment must trim to "",
+      ;; not to itself with beg > end
+      (skip-chars-backward " \t\n\r" actual-beg)
+      (let ((actual-end (point))
+            (text (buffer-substring-no-properties actual-beg (point))))
+        (dolist (func th-tts-preprocessing-functions)
+          (setq text (funcall func text)))
+        (when (> (length text) 0)
+          (list text actual-beg actual-end))))))
+
 (defun th-tts--split-into-sentences (beg end)
   "Split the text between BEG and END into a list of sentences.
-Each sentence is returned as (text beg end).  Sentences end as
-`th-tts-sentence-end-double-space' says."
+Each sentence is returned as (text beg end), see `th-tts--chunk-entry'.
+Sentences end as `th-tts-sentence-end-double-space' says."
   (let (sentences)
     (th-tts--with-sentence-rules
       (save-excursion
@@ -477,24 +510,47 @@ Each sentence is returned as (text beg end).  Sentences end as
         (while (< (point) end)
           (let ((sentence-beg (point)))
             (th-tts--forward-sentence)
-            (let ((sentence-end (min (point) end)))
-              (let ((actual-beg sentence-beg)
-                    (actual-end sentence-end))
-                (save-excursion
-                  (goto-char sentence-beg)
-                  (skip-chars-forward " \t\n\r" sentence-end)
-                  (setq actual-beg (point))
-                  (goto-char sentence-end)
-                  ;; Not past actual-beg: a whitespace-only segment must
-                  ;; trim to "", not to itself with beg > end
-                  (skip-chars-backward " \t\n\r" actual-beg)
-                  (setq actual-end (point)))
-                (let ((text (buffer-substring-no-properties actual-beg actual-end)))
-                  (dolist (func th-tts-preprocessing-functions)
-                    (setq text (funcall func text)))
-                  (when (> (length text) 0)
-                    (push (list text actual-beg actual-end) sentences)))))))))
+            (when-let* ((entry (th-tts--chunk-entry sentence-beg (min (point) end))))
+              (push entry sentences))))))
     (nreverse sentences)))
+
+(defconst th-tts--first-chunk-min-length 20
+  "Shortest first piece `th-tts--split-first-chunk' splits off, in characters.
+A shorter one would end before the rest of the sentence is synthesized,
+leaving a pause after it.")
+
+(defun th-tts--split-first-chunk (sentences)
+  "Return SENTENCES with a long first one split at a clause boundary.
+See `th-tts-first-chunk-max-length'.  SENTENCES is a list of entries as
+`th-tts--chunk-entry' returns them, the first is split in the buffer it
+came from, which must be current."
+  (pcase-let ((`((,text ,beg ,end) . ,rest) sentences))
+    (or (and th-tts-first-chunk-max-length
+             sentences
+             (> (length text) th-tts-first-chunk-max-length)
+             (save-excursion
+               (goto-char (min end (+ beg th-tts-first-chunk-max-length)))
+               (let ((bound (+ beg th-tts--first-chunk-min-length))
+                     split)
+                 ;; The last clause boundary in reach: a comma, semicolon or
+                 ;; colon, or a spaced dash, followed by whitespace
+                 (while (and (not split)
+                             (re-search-backward
+                              (rx (or (any ",;:") (seq blank (any "—–-")))
+                                  (any " \t\n"))
+                              bound t))
+                   ;; not inside an Org link, which preprocessing then
+                   ;; would no longer recognize
+                   (unless (string-search
+                            "[[" (car (last (split-string
+                                             (buffer-substring beg (point))
+                                             "]]"))))
+                     (setq split (1- (match-end 0)))))
+                 (when-let* ((split)
+                             (first (th-tts--chunk-entry beg split))
+                             (second (th-tts--chunk-entry split end)))
+                   (cons first (cons second rest))))))
+        sentences)))
 
 ;;;; Processing
 
@@ -978,7 +1034,8 @@ active region is ignored."
 (defun th-tts--read-range (beg end)
   "Start a session reading the current buffer from BEG to END.
 Stops the current session first."
-  (let ((sentences (th-tts--split-into-sentences beg end)))
+  (let ((sentences (th-tts--split-first-chunk
+                    (th-tts--split-into-sentences beg end))))
     (unless sentences
       (user-error "TTS: No text to speak"))
     (th-tts-stop)
