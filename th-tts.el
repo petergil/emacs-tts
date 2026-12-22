@@ -653,6 +653,34 @@ playing, in which case the session pauses."
       (setq th-tts--region-active-p active)
       (th-tts--update-header-line))))
 
+(defcustom th-tts-header-labels
+  '((prev . "▮◀") (play . "▶") (pause . "▮▮") (next . "▶▮") (stop . "■"))
+  "Labels of the playback buttons in the `th-tts-mode' header line.
+An alist from action (`prev', `play', `pause', `next', `stop') to the
+string shown; an action left out gets a text label such as \"[Play]\".
+The default glyphs are in common text fonts such as DejaVu; the media
+symbols U+23EE to U+23F9 (⏮ ⏸ ⏹ ⏭) are mostly found only in emoji fonts,
+whose glyphs can make the header line taller.  Hovering over a button
+shows what it does."
+  :type '(alist :key-type (choice (const prev) (const play) (const pause)
+                                  (const next) (const stop))
+                :value-type string)
+  :group 'th-tts)
+
+(defun th-tts--header-label (action)
+  "Return the header-line label for playback ACTION."
+  (or (alist-get action th-tts-header-labels)
+      (format "[%s]" (capitalize (symbol-name action)))))
+
+(defun th-tts--playback-button (action enabled command help &optional disabled-help)
+  "Return the header-line button for playback ACTION, running COMMAND.
+HELP is its tooltip.  If ENABLED is nil, return the label greyed out and
+inactive instead, with DISABLED-HELP as its tooltip."
+  (let ((label (string-replace "%" "%%" (th-tts--header-label action))))
+    (if enabled
+        (buttonize label (lambda (_) (funcall command)) nil help)
+      (propertize label 'face 'shadow 'help-echo disabled-help))))
+
 (defun th-tts--ui-button (label command help)
   "Return a header-line button LABEL running COMMAND buffer-locally, with HELP.
 COMMAND is called interactively with a prefix argument, so settings
@@ -699,7 +727,9 @@ LABEL is escaped, since header-line strings are %-constructs."
     (let ((left-part (concat
                       (propertize " /TTS/ " 'face 'bold)
                       (buttonize (format "[Read %s]" (if (use-region-p) "Region" "Buffer"))
-                                 (lambda (_) (th-tts-read)))
+                                 (lambda (_) (th-tts-read))
+                                 nil (if (use-region-p) "Read the region"
+                                       "Read the whole buffer"))
                       " "
                       (buttonize "[Read Paragraph]"
                                  (lambda (_) (th-tts-read-paragraph))
@@ -707,19 +737,23 @@ LABEL is escaped, since header-line strings are %-constructs."
                       (when (and (not (eq status 'stopped))
                                  (> total 0))
                         (concat " | "
-                                (if (> playing 1)
-                                    (buttonize "[Prev]" (lambda (_) (th-tts-prev)))
-                                  (propertize "[Prev]" 'face 'shadow))
+                                (th-tts--playback-button
+                                 'prev (> playing 1) #'th-tts-prev
+                                 "Previous sentence" "No previous sentence")
                                 " "
                                 (if (eq status 'playing)
-                                    (buttonize "[Pause]" (lambda (_) (th-tts-pause)))
-                                  (buttonize "[Play]" (lambda (_) (th-tts-play))))
+                                    (th-tts--playback-button
+                                     'pause t #'th-tts-pause "Pause")
+                                  (th-tts--playback-button
+                                   'play t #'th-tts-play "Play"))
                                 " "
-                                (if (< playing total)
-                                    (buttonize "[Next]" (lambda (_) (th-tts-next)))
-                                  (propertize "[Next]" 'face 'shadow))
+                                (th-tts--playback-button
+                                 'next (< playing total) #'th-tts-next
+                                 "Next sentence" "No next sentence")
                                 "  "
-                                (buttonize "[Stop]" (lambda (_) (th-tts-stop)) nil "Stop TTS playback and prefetching")
+                                (th-tts--playback-button
+                                 'stop t #'th-tts-stop
+                                 "Stop playback and prefetching")
                                 (format " | %s" playing)
                                 (when requesting (format " / %s" requesting))
                                 (format " / %d" total)))))

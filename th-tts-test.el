@@ -727,6 +727,24 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
         (should (equal (th-tts-test--statuses) '(error ready ready)))
         (should (= (th-tts--session-current-chunk-index th-tts--current-session) 2))))))
 
+(ert-deftest th-tts-test-header-labels ()
+  "Playback labels come from `th-tts-header-labels', with tooltips."
+  (let ((th-tts-header-labels '((play . "PLAY") (stop . "50%"))))
+    (should (equal (th-tts--header-label 'play) "PLAY"))
+    ;; left out: a text label
+    (should (equal (th-tts--header-label 'pause) "[Pause]"))
+    (let ((enabled (th-tts--playback-button 'play t #'ignore "Play"))
+          (disabled (th-tts--playback-button 'next nil #'ignore "Next" "No next"))
+          (escaped (th-tts--playback-button 'stop t #'ignore "Stop")))
+      (should (equal (substring-no-properties enabled) "PLAY"))
+      (should (equal (get-text-property 0 'help-echo enabled) "Play"))
+      (should (get-text-property 0 'button enabled))
+      (should (equal (get-text-property 0 'help-echo disabled) "No next"))
+      (should (eq (get-text-property 0 'face disabled) 'shadow))
+      (should-not (get-text-property 0 'button disabled))
+      ;; % is escaped, as header-line strings are %-constructs
+      (should (equal (substring-no-properties escaped) "50%%")))))
+
 (ert-deftest th-tts-test-next-on-last-sentence ()
   "Next on the playing last sentence keeps it playing; its end pauses."
   (th-tts-test--with-session-env
@@ -742,7 +760,8 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
         (th-tts-next)
         (should (eq (th-tts--session-status th-tts--current-session) 'playing))
         (should (eq (th-tts--chunk-status (th-tts--session-chunk 2)) 'playing))
-        (should (string-search "[Pause]" (car (th-tts--header-line-format))))
+        (should (string-search (th-tts--header-label 'pause)
+                               (car (th-tts--header-line-format))))
         (should (th-tts-test--wait
                  (lambda () (eq (th-tts--session-status th-tts--current-session) 'paused)) 5))
         (should (eq (th-tts--chunk-status (th-tts--session-chunk 2)) 'ready))))))
