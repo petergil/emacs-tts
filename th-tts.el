@@ -202,8 +202,9 @@ Call CALLBACK with error or nil when playback finishes."
   "Represents a single unit of TTS synthesis and playback."
   index
   text
-  (beg nil :documentation "Point in session's buffer where this chunk begins. Used for highlighting.")
-  (end nil :documentation "Point in session's buffer where this chunk ends. Used for highlighting.")
+  (beg nil :documentation "Marker (or position) in the session's buffer where this chunk begins.
+Used for highlighting and autoscroll.")
+  (end nil :documentation "Marker (or position) in the session's buffer where this chunk ends.")
   (status 'pending :documentation "pending | requesting | ready | playing | error")
   (file nil :documentation "path to the generated audio file")
   (request-proc nil :documentation "Process for audio generation.")
@@ -394,23 +395,26 @@ stopped."
                (when (and (eq session th-tts--current-session)
                           (eq proc (th-tts--chunk-request-proc chunk)))
                  (setf (th-tts--chunk-request-proc chunk) nil)
-                 (cond
-                  (err
-                   (setf (th-tts--chunk-error chunk) err
-                         (th-tts--chunk-status chunk) 'error)
-                   (th-tts--log "th-tts--chunk-generate-audio"
-                                (format "chunk %d failed: %s" chunk-index err))
-                   (message "TTS: Error while generating audio for chunk %s. Check buffer %s for details."
-                            chunk-index th-tts-log-buffer-name)
-                   (when (= chunk-index (th-tts--session-current-chunk-index session))
-                     (th-tts-next)))
-                  (t
-                   (setf (th-tts--chunk-status chunk) 'ready)
-                   (th-tts--log "th-tts--chunk-generate-audio"
-                                (format "%s generated for chunk %d" temp-file
-                                        chunk-index))
-                   (when (= chunk-index (th-tts--session-current-chunk-index session))
-                     (th-tts-play))))
+                 (let ((waiting (and (= chunk-index (th-tts--session-current-chunk-index session))
+                                     ;; not when paused while waiting for it
+                                     (eq (th-tts--session-status session) 'playing))))
+                   (cond
+                    (err
+                     (setf (th-tts--chunk-error chunk) err
+                           (th-tts--chunk-status chunk) 'error)
+                     (th-tts--log "th-tts--chunk-generate-audio"
+                                  (format "chunk %d failed: %s" chunk-index err))
+                     (message "TTS: Error while generating audio for chunk %s. Check buffer %s for details."
+                              chunk-index th-tts-log-buffer-name)
+                     (when waiting
+                       (th-tts-next)))
+                    (t
+                     (setf (th-tts--chunk-status chunk) 'ready)
+                     (th-tts--log "th-tts--chunk-generate-audio"
+                                  (format "%s generated for chunk %d" temp-file
+                                          chunk-index))
+                     (when waiting
+                       (th-tts-play)))))
                  (th-tts--session-process-next-chunk))))
             (th-tts--chunk-request-proc chunk) proc))))
 
@@ -427,15 +431,17 @@ stopped."
                        (eq proc (th-tts--chunk-audio-proc chunk)))
               (setf (th-tts--chunk-audio-proc chunk) nil)
               (th-tts--chunk-cleanup-overlay chunk)
-              (cond
-               (err
+              (if (not err)
+                  (setf (th-tts--chunk-status chunk) 'ready)
                 (setf (th-tts--chunk-status chunk) 'error
                       (th-tts--chunk-error chunk) (format "playback failed: %s" err))
+                (th-tts--log "th-tts--chunk-play"
+                             (format "chunk %d: playback failed: %s"
+                                     (th-tts--chunk-index chunk) err))
                 (message "TTS: Error while playing chunk %d. Check buffer %s for details."
                          (th-tts--chunk-index chunk) th-tts-log-buffer-name))
-               (t
-                (setf (th-tts--chunk-status chunk) 'ready)
-                (th-tts-next)))))))
+              ;; Go on either way, as after a failed generation
+              (th-tts-next)))))
     (pcase-let (((cl-struct th-tts--session buffer) session)
                 ((cl-struct th-tts--chunk file beg end) chunk))
       (setf (th-tts--session-status session) 'playing)
@@ -472,16 +478,36 @@ longer refers to."
              (th-tts--chunk-status chunk) 'ready)
        (when (processp proc) (delete-process proc))))))
 
-(defun th-tts--play-chunk-at (index)
-  "Plays the chunk at INDEX as long as it's ready.
-Will stop the current chunk if it's playing."
-  (let ((chunk (th-tts--session-chunk index)))
-    (when-let* ((current-chunk (th-tts--current-chunk)))
-      (when (eq (th-tts--chunk-status current-chunk) 'playing)
-        (th-tts--chunk-stop current-chunk)))
-    (setf (th-tts--session-current-chunk-index th-tts--current-session) index)
-    (when (eq (th-tts--chunk-status chunk) 'ready)
-      (th-tts--chunk-play chunk))
+(defun th-tts--playable-index (index direction)
+  "Return the first index from INDEX on, stepping by DIRECTION, not failed.
+DIRECTION is 1 or -1.  Return nil if every chunk that way has failed."
+  (let ((chunks (th-tts--session-chunks th-tts--current-session)))
+    (cl-loop for i = index then (+ i direction)
+             while (< -1 i (length chunks))
+             unless (eq (th-tts--chunk-status (aref chunks i)) 'error)
+             return i)))
+
+(defun th-tts--play-chunk-at (index &optional direction)
+  "Play the chunk at INDEX now, or as soon as its audio is ready.
+Failed chunks are skipped, going in DIRECTION: 1 (the default) or -1.
+Stops the current chunk if it is playing.  The session is set to playing,
+so a chunk still being generated starts when it is ready.  If every chunk
+that way has failed, nothing changes but a message, unless nothing is
+playing, in which case the session pauses."
+  (let ((target (th-tts--playable-index index (or direction 1)))
+        (current-chunk (th-tts--current-chunk)))
+    (if (not target)
+        (progn
+          (message "TTS: No playable sentence %s." (if (eql direction -1) "before" "after"))
+          (unless (and current-chunk (eq (th-tts--chunk-status current-chunk) 'playing))
+            (setf (th-tts--session-status th-tts--current-session) 'paused)))
+      (when (and current-chunk (eq (th-tts--chunk-status current-chunk) 'playing))
+        (th-tts--chunk-stop current-chunk))
+      (setf (th-tts--session-current-chunk-index th-tts--current-session) target
+            (th-tts--session-status th-tts--current-session) 'playing)
+      (let ((chunk (th-tts--session-chunk target)))
+        (when (eq (th-tts--chunk-status chunk) 'ready)
+          (th-tts--chunk-play chunk))))
     (th-tts--update-header-line)))
 
 ;;;; th-tts-mode
@@ -516,8 +542,9 @@ Will stop the current chunk if it's playing."
 (defun th-tts--ui-button (label command help)
   "Return a header-line button LABEL running COMMAND buffer-locally, with HELP.
 COMMAND is called interactively with a prefix argument, so settings
-changed from the header line apply to the current buffer only."
-  (buttonize label
+changed from the header line apply to the current buffer only.  A % in
+LABEL is escaped, since header-line strings are %-constructs."
+  (buttonize (string-replace "%" "%%" label)
              (lambda (_) (let ((current-prefix-arg '(4)))
                            (call-interactively command)))
              nil help))
@@ -584,7 +611,11 @@ changed from the header line apply to the current buffer only."
                                 (format " / %d" total)))))
           (right-part (concat (th-tts--ui-controls) " ")))
       (list left-part
-            (propertize " " 'display `(space :align-to (- right ,(length right-part))))
+            (propertize " " 'display
+                        `(space :align-to
+                                ;; its width on screen, where %% shows as %
+                                (- right ,(string-width
+                                           (string-replace "%%" "%" right-part)))))
             right-part))))
 
 (defun th-tts--update-header-line ()
@@ -748,7 +779,14 @@ Stops the current session first."
     (unless sentences
       (user-error "TTS: No text to speak"))
     (th-tts-stop)
-    (setq th-tts--current-session (th-tts--session-create sentences (current-buffer)))
+    (setq th-tts--current-session
+          (th-tts--session-create
+           ;; Markers, so highlighting follows edits made while reading.
+           ;; Text inserted at either edge stays outside the sentence.
+           (mapcar (pcase-lambda (`(,text ,beg ,end))
+                     (list text (copy-marker beg t) (copy-marker end)))
+                   sentences)
+           (current-buffer)))
     (message "TTS: Session %s started with %d chunk(s)."
              (th-tts--session-id th-tts--current-session)
              (length (th-tts--session-chunks th-tts--current-session)))
@@ -766,15 +804,21 @@ is stopped, which `th-tts-read' also does before starting a new one."
     (setf (th-tts--session-status th-tts--current-session) 'stopped)
     (mapc #'th-tts--chunk-stop (th-tts--session-chunks th-tts--current-session))
     (th-tts--session-delete-files th-tts--current-session)
+    ;; Detach the chunks' markers: each live marker slows down editing of
+    ;; its buffer a little, and a long session has two per sentence
+    (cl-loop for chunk across (th-tts--session-chunks th-tts--current-session)
+             do (dolist (m (list (th-tts--chunk-beg chunk) (th-tts--chunk-end chunk)))
+                  (when (markerp m) (set-marker m nil))))
     (when (called-interactively-p 'interactive)
       (message "TTS: Session stopped."))
     (th-tts--update-header-line)))
 
 (defun th-tts-play ()
-  "Play or resume the current chunk in the TTS session."
+  "Play or resume the current chunk in the TTS session.
+If it failed, play the next one that did not."
   (interactive)
   (when (th-tts--current-session-active-p)
-    (th-tts--play-chunk-at (th-tts--session-current-chunk-index th-tts--current-session))))
+    (th-tts--play-chunk-at (th-tts--session-current-chunk-index th-tts--current-session) 1)))
 
 (defun th-tts-pause ()
   "Pause the current TTS playback."
@@ -787,24 +831,32 @@ is stopped, which `th-tts-read' also does before starting a new one."
     (th-tts--update-header-line)))
 
 (defun th-tts-next ()
-  "Play the next chunk in the TTS session."
+  "Play the next chunk in the TTS session, skipping failed ones."
   (interactive)
   (when (th-tts--current-session-active-p)
     (let* ((max-index (1- (length (th-tts--session-chunks th-tts--current-session))))
            (current-index (th-tts--session-current-chunk-index th-tts--current-session))
            (next-index (min (1+ current-index) max-index)))
-      (if (/= current-index next-index)
-          (th-tts--play-chunk-at next-index)
+      (cond
+       ((/= current-index next-index)
+        (th-tts--play-chunk-at next-index 1))
+       ;; On the last chunk while it plays or is on its way: there is no
+       ;; next one, but pausing would show [Play] over playing audio
+       ((memq (th-tts--chunk-status (th-tts--session-chunk current-index))
+              '(playing requesting pending))
+        (message "TTS: No next sentence."))
+       ;; The last chunk finished or failed: the end of the session
+       (t
         (setf (th-tts--session-status th-tts--current-session) 'paused)
-        (th-tts--update-header-line)))))
+        (th-tts--update-header-line))))))
 
 (defun th-tts-prev ()
-  "Play the previous chunk in the TTS session."
+  "Play the previous chunk in the TTS session, skipping failed ones."
   (interactive)
   (when (th-tts--current-session-active-p)
     (let* ((current-index (th-tts--session-current-chunk-index th-tts--current-session))
            (prev-index (max 0 (1- current-index))))
-      (th-tts--play-chunk-at prev-index))))
+      (th-tts--play-chunk-at prev-index -1))))
 
 (provide 'th-tts)
 ;;; th-tts.el ends here

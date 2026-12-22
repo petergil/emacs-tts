@@ -152,23 +152,54 @@ object with a message, or a list of validation errors."
               (buffer-string)))
       (delete-file file))))
 
-(defun th-tts--curl (name args file callback)
+(defun th-tts--curl-config (options)
+  "Return OPTIONS as curl config file text, for reading with \"-K -\".
+OPTIONS is an alist of (NAME . VALUE) strings, such as (\"header\" .
+\"Authorization: ...\").  Values are quoted, with the escapes curl's config
+syntax understands."
+  (mapconcat (lambda (option)
+               (format "%s = \"%s\"\n" (car option)
+                       (replace-regexp-in-string
+                        (rx (any "\\\"\n\r\t"))
+                        (lambda (c) (pcase c
+                                      ("\n" "\\n") ("\r" "\\r") ("\t" "\\t")
+                                      (_ (concat "\\" c))))
+                        (cdr option) nil t)))
+             options ""))
+
+(defun th-tts--curl (name args file callback &optional secret-options)
   "Run curl with ARGS writing the response to FILE; process named NAME.
 HTTP errors fail the process (--fail-with-body), and the server's error
-message is passed to CALLBACK."
-  (make-process
-   :name name
-   :command (append (list "curl" "-s" "-S" "--fail-with-body" "-o" file) args)
-   :noquery t
-   :buffer (get-buffer-create th-tts-log-buffer-name)
-   :filter #'th-tts--log-filter
-   :sentinel (lambda (_proc event)
-               (funcall callback
-                        (unless (string= event "finished\n")
-                          (let ((body (th-tts--curl-error-body file)))
-                            (if body
-                                (format "%s: %s" (string-trim event) body)
-                              (string-trim event))))))))
+message is passed to CALLBACK.
+
+SECRET-OPTIONS, an alist as for `th-tts--curl-config', are given to curl
+on its standard input rather than its command line, which other local
+users can read and which limits one argument to about 128 KiB on Linux.
+Use it for the request body and credentials.  Values must be unibyte
+strings (encode text first)."
+  (let ((proc (make-process
+               :name name
+               :command (append (list "curl" "-s" "-S" "--fail-with-body" "-o" file)
+                                (when secret-options (list "-K" "-"))
+                                args)
+               :noquery t
+               ;; A pipe, not a pty: a pty would mangle long input lines
+               :connection-type 'pipe
+               ;; Decode curl's messages; send the encoded input as is
+               :coding '(utf-8 . binary)
+               :buffer (get-buffer-create th-tts-log-buffer-name)
+               :filter #'th-tts--log-filter
+               :sentinel (lambda (_proc event)
+                           (funcall callback
+                                    (unless (string= event "finished\n")
+                                      (let ((body (th-tts--curl-error-body file)))
+                                        (if body
+                                            (format "%s: %s" (string-trim event) body)
+                                          (string-trim event)))))))))
+    (when secret-options
+      (process-send-string proc (th-tts--curl-config secret-options)))
+    (process-send-eof proc)
+    proc))
 
 ;;;; OpenAI-compatible /v1/audio/speech
 
@@ -204,24 +235,29 @@ Must be an API endpoint: lemonade answers /health with its web UI's HTML."))
                        (if (functionp (cdr kv)) (funcall (cdr kv) settings) (cdr kv))))
                (th-tts-openai-extra-params backend)))))
 
-(defun th-tts--openai-auth-args (backend)
-  "Return curl arguments carrying BACKEND's API key, if it has one."
+(defun th-tts--openai-auth-options (backend)
+  "Return curl config options carrying BACKEND's API key, if it has one."
   (when-let* ((key (th-tts-openai-api-key backend)))
-    (list "-H" (concat "Authorization: Bearer "
-                       (if (functionp key) (funcall key) key)))))
+    (list (cons "header"
+                (encode-coding-string
+                 (concat "Authorization: Bearer "
+                         (if (functionp key) (funcall key) key))
+                 'utf-8)))))
 
 (cl-defmethod th-tts-generate ((backend th-tts-openai) text file settings callback)
   "Request TEXT from BACKEND's /v1/audio/speech into FILE.
-SETTINGS and CALLBACK are as for the generic function."
+SETTINGS and CALLBACK are as for the generic function.  The body and the
+API key go to curl on its standard input, see `th-tts--curl'."
   (th-tts--curl
    (format "th-tts-%s" (th-tts-backend-name backend))
    (append (th-tts-openai-curl-args backend)
-           (th-tts--openai-auth-args backend)
            (list "-X" "POST" "-H" "Content-Type: application/json"
-                 "-d" (encode-coding-string
-                       (th-tts--openai-payload backend text settings) 'utf-8)
                  (th-tts--openai-url backend "/v1/audio/speech")))
-   file callback))
+   file callback
+   (append (th-tts--openai-auth-options backend)
+           (list (cons "data-binary"
+                       (encode-coding-string
+                        (th-tts--openai-payload backend text settings) 'utf-8))))))
 
 (cl-defmethod th-tts-server-check-health ((backend th-tts-openai) callback)
   "GET BACKEND's health path and call CALLBACK with nil or an error.
@@ -230,12 +266,12 @@ Without a health path, defer to the default, which reports healthy."
       (let ((file (make-temp-file "th-tts-health-")))
         (th-tts--curl (format "th-tts-health-%s" (th-tts-backend-name backend))
                       (append (th-tts-openai-curl-args backend)
-                              (th-tts--openai-auth-args backend)
                               (list (th-tts--openai-url backend path)))
                       file
                       (lambda (err)
                         (when (file-exists-p file) (delete-file file))
-                        (funcall callback err))))
+                        (funcall callback err))
+                      (th-tts--openai-auth-options backend)))
     (cl-call-next-method)))
 
 ;;;; Kokoro voices (shared by every server that runs Kokoro)

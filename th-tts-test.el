@@ -519,6 +519,210 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
                    5))
           (should (th-tts-test--errors msgs)))))))
 
+;;;; Pausing and failed chunks
+
+(cl-defstruct (th-tts-test-failing (:include th-tts-test-stub)
+                                   (:constructor th-tts-test-failing-create))
+  "A stub backend failing for sentences matching a regexp."
+  (fail-re nil))
+
+(cl-defmethod th-tts-generate ((backend th-tts-test-failing) text file _settings callback)
+  "Write FILE, then fail if TEXT matches BACKEND's regexp, via CALLBACK."
+  (with-temp-file file (insert "not really audio"))
+  (th-tts-test--done-process
+   callback (if (string-match-p (th-tts-test-failing-fail-re backend) text)
+                '("false")
+              (th-tts-test-stub-command backend))))
+
+(defun th-tts-test--statuses ()
+  "The current session's chunk statuses."
+  (mapcar #'th-tts--chunk-status (th-tts--session-chunks th-tts--current-session)))
+
+(ert-deftest th-tts-test-pause-while-waiting-for-audio ()
+  "Pausing before the current chunk is ready keeps it paused; Play resumes."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "slow"
+                                                          :command '("sleep" "0.3"))))
+          (th-tts-test--play-command '("sleep" "10")))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (th-tts-read)
+        (th-tts-pause)
+        (should (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'requesting))
+        (th-tts-test--wait (lambda () (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'ready)) 5)
+        (accept-process-output nil 0.1)
+        (should (eq (th-tts--session-status th-tts--current-session) 'paused))
+        (should (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'ready))
+        ;; Play while the target is still being generated: starts when ready
+        (th-tts-next)
+        (th-tts-pause)
+        (th-tts-play)
+        (should (eq (th-tts--session-status th-tts--current-session) 'playing))
+        (should (th-tts-test--wait
+                 (lambda () (eq (th-tts--chunk-status (th-tts--session-chunk 1)) 'playing))
+                 5))))))
+
+(ert-deftest th-tts-test-failed-chunks-are-skipped ()
+  "A chunk that failed ahead of playback is skipped, forward and backward."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-failing-create :name "f" :fail-re "second")))
+          (th-tts-test--play-command '("sleep" "0.3")))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (th-tts-read)
+        ;; all generated (one failed) before chunk 0 finishes playing
+        (should (th-tts-test--wait
+                 (lambda () (equal (th-tts-test--statuses) '(playing error ready))) 5))
+        (should (th-tts-test--wait
+                 (lambda () (eq (th-tts--chunk-status (th-tts--session-chunk 2)) 'playing)) 5))
+        (should (= (th-tts--session-current-chunk-index th-tts--current-session) 2))
+        (th-tts-prev)
+        (should (= (th-tts--session-current-chunk-index th-tts--current-session) 0))
+        (should (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'playing))))))
+
+(ert-deftest th-tts-test-all-failed-ahead-pauses ()
+  "With nothing playable ahead, the session pauses instead of hanging on [Pause]."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-failing-create :name "f" :fail-re "second\\|third")))
+          ;; slow enough that both fail ahead of playback, not while current
+          (th-tts-test--play-command '("sleep" "0.3")))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (th-tts-read)
+        (should (th-tts-test--wait
+                 (lambda () (equal (th-tts-test--statuses) '(playing error error))) 5))
+        (should (th-tts-test--wait
+                 (lambda () (eq (th-tts--session-status th-tts--current-session) 'paused)) 5))
+        (should (equal (th-tts-test--statuses) '(ready error error)))))))
+
+(ert-deftest th-tts-test-playback-error-advances ()
+  "A chunk whose playback fails is marked failed and playback goes on."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+          (th-tts-frontend-play-function-alist
+           `((stub . ,(lambda (file callback)
+                        (th-tts-test--done-process
+                         callback (if (string-match-p "/0-" file) '("false") '("true"))))))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (th-tts-read)
+        (should (th-tts-test--wait
+                 (lambda () (eq (th-tts--session-status th-tts--current-session) 'paused)) 5))
+        (should (equal (th-tts-test--statuses) '(error ready ready)))
+        (should (= (th-tts--session-current-chunk-index th-tts--current-session) 2))))))
+
+(ert-deftest th-tts-test-next-on-last-sentence ()
+  "Next on the playing last sentence keeps it playing; its end pauses."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+          (th-tts-test--play-command '("sleep" "0.5")))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (th-tts-read)
+        (th-tts-next)
+        (th-tts-next)
+        (should (th-tts-test--wait
+                 (lambda () (eq (th-tts--chunk-status (th-tts--session-chunk 2)) 'playing)) 5))
+        (th-tts-next)
+        (should (eq (th-tts--session-status th-tts--current-session) 'playing))
+        (should (eq (th-tts--chunk-status (th-tts--session-chunk 2)) 'playing))
+        (should (string-search "[Pause]" (car (th-tts--header-line-format))))
+        (should (th-tts-test--wait
+                 (lambda () (eq (th-tts--session-status th-tts--current-session) 'paused)) 5))
+        (should (eq (th-tts--chunk-status (th-tts--session-chunk 2)) 'ready))))))
+
+;;;; Header line escaping
+
+(ert-deftest th-tts-test-header-percent ()
+  "A % in a voice is escaped for the header line, and alignment counts it once."
+  (let ((th-tts-backends (list (th-tts-make-lemonade-voice-design)))
+        (th-tts-current-backend nil)
+        (th-tts-voice "a 100% calm voice"))
+    (pcase-let ((`(,_left ,space ,right) (th-tts--header-line-format)))
+      (should (string-search "[Voice: a 100%% calm voice]" right))
+      (should (equal (plist-get (cdr (get-text-property 0 'display space)) :align-to)
+                     `(- right ,(1- (string-width right))))))))
+
+;;;; Highlighting follows edits
+
+(ert-deftest th-tts-test-highlight-follows-edits ()
+  "Text inserted while reading does not shift later highlights; stop frees markers."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+          (th-tts-enable-highlighting t)
+          (th-tts-test--play-command '("sleep" "10")))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (th-tts-read)
+        (should (th-tts-test--wait
+                 (lambda () (equal (th-tts-test--statuses) '(playing ready ready))) 5))
+        (goto-char (point-min))
+        (insert "Inserted while reading.  ")
+        ;; and some text right before the second sentence, at its edge
+        (goto-char (th-tts--chunk-beg (th-tts--session-chunk 1)))
+        (insert "Edge.  ")
+        (th-tts-next)
+        (let ((ov (th-tts--chunk-overlay (th-tts--session-chunk 1))))
+          (should (equal (buffer-substring-no-properties (overlay-start ov) (overlay-end ov))
+                         "The second sentence.")))
+        (let ((markers (cl-loop for c across (th-tts--session-chunks th-tts--current-session)
+                                collect (th-tts--chunk-beg c))))
+          (th-tts-stop)
+          (should (cl-notany #'marker-buffer markers)))))))
+
+;;;; Requests via curl's standard input
+
+(ert-deftest th-tts-test-curl-config-escaping ()
+  (should (equal (th-tts--curl-config '(("header" . "A: b\"c\\d")
+                                        ("data-binary" . "x\ny\tz\r")))
+                 "header = \"A: b\\\"c\\\\d\"\ndata-binary = \"x\\ny\\tz\\r\"\n")))
+
+(defconst th-tts-test--echo-server
+  "import http.server, json, sys
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        with open(sys.argv[1], 'w') as f:
+            json.dump({'auth': self.headers.get('Authorization'), 'body': body.decode()}, f)
+        self.send_response(200); self.end_headers(); self.wfile.write(b'RIFF')
+    def log_message(self, *a): pass
+s = http.server.HTTPServer(('127.0.0.1', 0), H)
+print(s.server_address[1], flush=True)
+s.handle_request()
+"
+  "A one-request HTTP server recording the Authorization header and body.")
+
+(ert-deftest th-tts-test-request-not-on-command-line ()
+  "Body and API key reach the server exactly, but not via curl's command line."
+  (skip-unless (executable-find "python3"))
+  (let* ((record (make-temp-file "th-tts-test-echo-" nil ".json"))
+         (port nil)
+         (server (make-process :name "th-tts-test-echo" :noquery t :connection-type 'pipe
+                               :command (list "python3" "-I" "-c" th-tts-test--echo-server record)
+                               :filter (lambda (_p s) (setq port (string-to-number s)))))
+         (text (concat "Quote \" back\\slash tab\t åäö \\n " (make-string 200000 ?x)))
+         (key "s3cr\"et\\key")
+         (b (th-tts-openai-create :name "echo" :model "m" :api-key key :default-voice "v"))
+         (settings '(:voice "v" :speed 1 :format "wav"))
+         (file (make-temp-file "th-tts-test-" nil ".wav"))
+         res)
+    (unwind-protect
+        (progn
+          (should (th-tts-test--wait (lambda () port) 10))
+          (setf (th-tts-openai-url b) (format "http://127.0.0.1:%d" port))
+          (let ((proc (th-tts-generate b text file settings (lambda (e) (setq res (list e))))))
+            (should-not (cl-some (lambda (a) (or (string-search "s3cr" a) (string-search "åäö" a)))
+                                 (process-command proc))))
+          (should (th-tts-test--wait (lambda () res) 10))
+          (should (equal res '(nil)))
+          (let ((rec (with-temp-buffer (insert-file-contents record)
+                                       (json-parse-buffer :object-type 'alist))))
+            (should (equal (alist-get 'auth rec) (concat "Bearer " key)))
+            (should (equal (alist-get 'body rec) (th-tts--openai-payload b text settings)))))
+      (delete-process server)
+      (delete-file record)
+      (delete-file file))))
+
 ;;;; Integration with live servers
 
 (ert-deftest th-tts-test-kokoro-fastapi-live ()
