@@ -47,7 +47,8 @@ Text is read sentence by sentence. Where a sentence ends follows
 =th-tts-sentence-end-double-space=: by default the buffer's
 =sentence-end-double-space=, under which (Emacs's default) a period needs two
 spaces after it. Set it to =nil= for single-spaced text, or that text is read a
-paragraph at a time.
+paragraph at a time. Abbreviations such as "Dr." or "t.ex." do not end a
+sentence; extend =th-tts-abbreviations= with the ones you need.
 
 ** Extension
 

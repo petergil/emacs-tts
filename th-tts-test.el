@@ -247,11 +247,11 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
           (double "This is one.  Dr. Who is two.  This is three."))
       ;; `buffer' follows the buffer-local setting
       (should (equal (chunks single nil 'buffer)
-                     '("This is one." "Dr." "Who is two." "This is three.")))
+                     '("This is one." "Dr. Who is two." "This is three.")))
       (should (equal (chunks single t 'buffer) (list single)))
       ;; nil and t override it either way
       (should (equal (chunks single t nil)
-                     '("This is one." "Dr." "Who is two." "This is three.")))
+                     '("This is one." "Dr. Who is two." "This is three.")))
       (should (equal (chunks single nil t) (list single)))
       ;; double-spaced text splits only at sentence ends with t
       (should (equal (chunks double nil t)
@@ -269,6 +269,87 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
                     (buffer-substring-no-properties beg end)))))
       (should (equal (sentence nil) "This is two."))
       (should (equal (sentence t) "This is one. This is two. This is three.")))))
+
+;;;; Abbreviations
+
+(defun th-tts-test--split-single-spaced (text &optional mode)
+  "Chunk texts of TEXT in MODE (default `text-mode'), one space ending sentences."
+  (with-temp-buffer
+    (insert text)
+    (funcall (or mode #'text-mode))
+    (let ((th-tts-sentence-end-double-space nil))
+      (mapcar #'car (th-tts--split-into-sentences (point-min) (point-max))))))
+
+(ert-deftest th-tts-test-abbreviations-do-not-end-sentences ()
+  (pcase-dolist
+      (`(,text . ,chunks)
+       '(("Dr. Who met Mr. Smith. They talked."
+          "Dr. Who met Mr. Smith." "They talked.")
+         ;; single letters with periods, without being listed
+         ("Use e.g. a list, i.e. this one. Done."
+          "Use e.g. a list, i.e. this one." "Done.")
+         ("The U.S. economy grew. J. R. R. Tolkien wrote it."
+          "The U.S. economy grew." "J. R. R. Tolkien wrote it.")
+         ("See Fig. 3 for details. Next sentence."
+          "See Fig. 3 for details." "Next sentence.")
+         ;; case-insensitive, and within parentheses
+         ("Ask the DR. tomorrow (cf. above). Then go."
+          "Ask the DR. tomorrow (cf. above)." "Then go.")
+         ;; Swedish, with inner periods
+         ("Det finns t.ex. äpplen, bl.a. röda, s.k. äpplen. Slut."
+          "Det finns t.ex. äpplen, bl.a. röda, s.k. äpplen." "Slut.")
+         ;; a number at a sentence end is not an abbreviation
+         ("In 2020. Then 2021." "In 2020." "Then 2021.")
+         ;; a word merely ending like one is not either: "Gen" in "Origen"
+         ("Read Origen. Then rest." "Read Origen." "Then rest.")
+         ;; the accepted cost: a real sentence end that looks like one
+         ("Fruit, nuts, etc. Then more." "Fruit, nuts, etc. Then more.")
+         ;; wrapped over lines within a paragraph
+         ("He met Dr.\nWho. Bye." "He met Dr. Who." "Bye.")
+         ;; numbered list items: the number stays with its item (a colon
+         ;; does not end a sentence, so "Steps:" joins the first one)
+         ("Steps:\n1. First step here.\n2. Second step."
+          "Steps: 1. First step here." "2. Second step.")))
+    (should (equal (cons text (th-tts-test--split-single-spaced text))
+                   (cons text chunks)))))
+
+(ert-deftest th-tts-test-abbreviations-respect-blocks ()
+  "An abbreviation at the end of a block does not join the next one."
+  (should (equal (th-tts-test--split-single-spaced "Ends with etc.\n\nNew paragraph.")
+                 '("Ends with etc." "New paragraph.")))
+  (should (equal (th-tts-test--split-single-spaced "Ends with etc.") '("Ends with etc.")))
+  ;; an Org heading, and a line before a list item or between items
+  (should (equal (th-tts-test--split-single-spaced
+                  "* Heading with Dr.\nBody text etc.\n- item e.g.\n- next item\n"
+                  #'org-mode)
+                 '("* Heading with Dr." "Body text etc." "- item e.g." "- next item")))
+  ;; a list item wrapped onto a continuation line still continues
+  (should (equal (th-tts-test--split-single-spaced "- item with e.g.\n  more text. End.\n"
+                                                   #'org-mode)
+                 '("- item with e.g. more text." "End."))))
+
+(ert-deftest th-tts-test-abbreviations-custom-list ()
+  (let ((th-tts-abbreviations '("Foo")))
+    (should (equal (th-tts-test--split-single-spaced "A Foo. bar. Dr. Who.")
+                   '("A Foo. bar." "Dr." "Who.")))))
+
+(ert-deftest th-tts-test-sentence-bounds-over-abbreviations ()
+  "`th-tts-read-sentence' reads the whole sentence, from any part of it."
+  (with-temp-buffer
+    (insert "First one. Dr. Who met Mr. Smith. Last one.")
+    (let ((th-tts-sentence-end-double-space nil))
+      (dolist (at '("Dr" "Who" "Mr" "Smith"))
+        (goto-char (point-min))
+        (search-forward at)
+        (pcase-let ((`(,beg . ,end) (th-tts--sentence-bounds)))
+          (should (equal (cons at (buffer-substring-no-properties beg end))
+                         (cons at "Dr. Who met Mr. Smith.")))))
+      ;; with the prefix argument, right after it
+      (goto-char (point-min))
+      (search-forward "Smith.")
+      (pcase-let ((`(,beg . ,end) (th-tts--sentence-bounds t)))
+        (should (equal (buffer-substring-no-properties beg end)
+                       "Dr. Who met Mr. Smith."))))))
 
 ;;;; Reading a paragraph
 

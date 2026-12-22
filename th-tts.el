@@ -128,8 +128,8 @@ This decides where text is split into chunks, and which sentence
 - `buffer': use `sentence-end-double-space' of the buffer being read,
   as editing commands like \\[forward-sentence] do there.
 - nil: a single space after a period ends a sentence.  Suits most text
-  not written in Emacs; abbreviations such as \"e.g.\" or \"Dr.\" are
-  then split off as sentences of their own.
+  not written in Emacs.  Abbreviations such as \"e.g.\" or \"Dr.\" do not
+  end one, see `th-tts-abbreviations'.
 - t: two spaces are needed (or the end of a line).  Single-spaced text
   is then read a paragraph, not a sentence, at a time.
 Has no effect in a buffer that sets the variable `sentence-end' to its
@@ -137,6 +137,28 @@ own regexp, which `sentence-end-double-space' does not influence."
   :type '(choice (const :tag "As the buffer's `sentence-end-double-space'" buffer)
                  (const :tag "One space ends a sentence" nil)
                  (const :tag "Two spaces end a sentence" t))
+  :group 'th-tts)
+
+(defcustom th-tts-abbreviations
+  '(;; English
+    "Mr" "Mrs" "Ms" "Dr" "Prof" "St" "Jr" "Sr" "Mt" "Capt" "Col" "Gen" "Lt"
+    "Sgt" "Gov" "Sen" "Rep" "Rev" "vs" "etc" "cf" "al" "approx" "ca" "Fig"
+    "No" "Nos" "Vol" "pp" "Ch" "Sec" "Ed" "Eds" "Inc" "Ltd" "Co" "Corp"
+    "Dept" "Ave" "Rd" "Jan" "Feb" "Mar" "Apr" "Jun" "Jul" "Aug" "Sep"
+    "Sept" "Oct" "Nov" "Dec"
+    ;; Swedish
+    "t.ex" "bl.a" "osv" "dvs" "mm" "m.fl" "mfl" "s.k" "resp" "jfr" "fr.o.m"
+    "t.o.m" "f.d" "e.Kr" "f.Kr" "kl" "nr" "st" "kap" "sid" "obs" "tel"
+    "ang" "enl" "inkl" "exkl" "ev" "pga" "p.g.a" "fil.dr" "doc" "ff")
+  "Abbreviations after whose final period a sentence does not end.
+Written without that period; inner periods are kept, as in \"t.ex\".
+Matched without regard to case, as a whole word.  Runs of single letters
+with periods (\"e.g.\", \"U.S.\", \"J.\") and a number alone at the start of
+a line (\"1.\") are recognized without being listed.  A real sentence end
+that looks like an abbreviation (\"…and so on, etc.\") only makes two
+sentences one chunk.  Matters only where one space can end a sentence,
+see `th-tts-sentence-end-double-space'."
+  :type '(repeat string)
   :group 'th-tts)
 
 (defmacro th-tts--with-sentence-rules (&rest body)
@@ -147,6 +169,69 @@ own regexp, which `sentence-end-double-space' does not influence."
               sentence-end-double-space
             th-tts-sentence-end-double-space)))
      ,@body))
+
+(defconst th-tts--word-boundary-before
+  ;; Grouped: an ungrouped \\| would take everything concatenated after
+  ;; it as the second alternative
+  (concat "\\(?:" (rx (or bol (any " \t(\"'“‘[«"))) "\\)")
+  "Regexp for what may precede an abbreviation.")
+
+(defun th-tts--abbreviation-before-point-p ()
+  "Return non-nil if the period just before point ends an abbreviation.
+See `th-tts-abbreviations'."
+  (let ((case-fold-search t)
+        (bol (line-beginning-position)))
+    (or (and th-tts-abbreviations
+             (looking-back (concat th-tts--word-boundary-before
+                                   (regexp-opt th-tts-abbreviations) "\\.")
+                           bol))
+        ;; single letters with periods: e.g. i.e. U.S. J.
+        (looking-back (concat th-tts--word-boundary-before (rx (+ alpha "."))) bol)
+        ;; a list number: "1." alone at the start of a line
+        (looking-back (rx bol (* blank) (+ digit) ".") bol))))
+
+(defun th-tts--sentence-continues-p ()
+  "Return non-nil if the sentence ending at point continues past it.
+That is, if it ends in an abbreviation, and is not at the end of a line
+that ends a block: one followed by a blank line, the end of the buffer or
+a paragraph start (such as an Org heading or list item), or one that is
+an outline heading itself."
+  (and (th-tts--abbreviation-before-point-p)
+       (not (save-excursion
+              (skip-chars-forward " \t")
+              (and (eolp)
+                   (or (and (or (derived-mode-p 'outline-mode)
+                                (bound-and-true-p outline-minor-mode))
+                            (save-excursion (beginning-of-line)
+                                            (looking-at outline-regexp)))
+                       (progn (forward-line 1)
+                              (or (eobp)
+                                  (looking-at (rx (* blank) eol))
+                                  (looking-at paragraph-start)))))))))
+
+(defun th-tts--forward-sentence ()
+  "Move to the end of the sentence, like `forward-sentence'.
+Unlike it, do not stop after an abbreviation that continues the sentence,
+see `th-tts--sentence-continues-p'."
+  (forward-sentence)
+  (while (and (not (eobp))
+              (th-tts--sentence-continues-p)
+              (let ((pos (point)))
+                (forward-sentence)
+                (> (point) pos)))))
+
+(defun th-tts--backward-sentence ()
+  "Move to the start of the sentence, like `backward-sentence'.
+Unlike it, do not stop after an abbreviation that continues the sentence,
+see `th-tts--sentence-continues-p'."
+  (backward-sentence)
+  (while (and (not (bobp))
+              (save-excursion
+                (skip-chars-backward " \t\n")
+                (th-tts--sentence-continues-p))
+              (let ((pos (point)))
+                (backward-sentence)
+                (< (point) pos)))))
 
 (defface th-tts-highlight
   '((t (:inherit highlight)))
@@ -339,7 +424,7 @@ Each sentence is returned as (text beg end).  Sentences end as
         (goto-char beg)
         (while (< (point) end)
           (let ((sentence-beg (point)))
-            (forward-sentence)
+            (th-tts--forward-sentence)
             (let ((sentence-end (min (point) end)))
               (let ((actual-beg sentence-beg)
                     (actual-end sentence-end))
@@ -775,13 +860,14 @@ of the buffer the last one."
 (defun th-tts--sentence-bounds (&optional previous)
   "Return (BEG . END) of the sentence at point.
 Sentences are as `forward-sentence' sees them under
-`th-tts-sentence-end-double-space', the same as when text is split into
-chunks.  Between two sentences, including right after one's final
-punctuation and across a paragraph break, this is the next sentence, or
-with PREVIOUS non-nil the previous one.  At the end of the buffer it is
-the last one."
+`th-tts-sentence-end-double-space', but not ending at abbreviations (see
+`th-tts-abbreviations'), the same as when text is split into chunks.
+Between two sentences, including right after one's final punctuation and
+across a paragraph break, this is the next sentence, or with PREVIOUS
+non-nil the previous one.  At the end of the buffer it is the last one."
   (th-tts--with-sentence-rules
-    (th-tts--unit-bounds #'forward-sentence #'backward-sentence previous)))
+    (th-tts--unit-bounds #'th-tts--forward-sentence #'th-tts--backward-sentence
+                         previous)))
 
 ;;;###autoload
 (defun th-tts-read-paragraph ()
