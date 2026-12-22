@@ -52,6 +52,15 @@ spaces after it. Set it to =nil= for single-spaced text, or that text is read a
 paragraph at a time. Abbreviations such as "Dr." or "t.ex." do not end a
 sentence; extend =th-tts-abbreviations= with the ones you need.
 
+To fix a word the voice gets wrong, or to expand an abbreviation, add it to
+=th-tts-pronunciations=:
+
+#+begin_src emacs-lisp
+(setq th-tts-pronunciations
+      '(("alist" . "a-list")
+        ("e.g." . "exempli gratia")))
+#+end_src
+
 ** Extension
 
 Backends are =cl-defstruct= types derived from =th-tts-backend=, with methods on

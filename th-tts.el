@@ -114,8 +114,25 @@ argument sets it buffer-locally."
   :type '(alist :key-type symbol :value-type function)
   :group 'th-tts)
 
+(defcustom th-tts-pronunciations nil
+  "Words to say differently, as an alist of (WRITTEN . SPOKEN).
+WRITTEN is replaced by SPOKEN in the text sent to the backend, to fix a
+mispronounced word, as in (\"alist\" . \"a-list\"), or to expand an
+abbreviation, as in (\"e.g.\" . \"for example\").
+WRITTEN matches as a whole word, not inside a longer one, and literally,
+not as a regexp.  An entry without capital letters matches regardless of
+case; one with them only exactly as written, so (\"US\" . \"U S\") does
+not change \"us\".  All entries are replaced in a single pass, longest
+first: SPOKEN is not itself replaced again.  Can be set buffer-locally.
+Applied by `th-tts--preprocess-pronunciations', which must be in
+`th-tts-preprocessing-functions' (it is by default)."
+  :type '(alist :key-type (string :tag "Written")
+                :value-type (string :tag "Spoken"))
+  :group 'th-tts)
+
 (defcustom th-tts-preprocessing-functions
-  '(th-tts--preprocess-collapse-whitespace th-tts--preprocess-org-links)
+  '(th-tts--preprocess-collapse-whitespace th-tts--preprocess-org-links
+    th-tts--preprocess-pronunciations)
   "List of functions to preprocess TTS text per sentence, applied in order.
 Each function takes a string (sentence text) and returns the transformed string."
   :type '(repeat function)
@@ -413,6 +430,41 @@ before `th-tts--preprocess-org-links', whose pattern does not cross lines."
   "Replace `org-mode' links [[url][description]] with description in TEXT."
   (replace-regexp-in-string (rx "[[" (+? nonl) "][" (group (+? nonl)) "]]")
                             "\\1" text))
+
+(defun th-tts--pronunciation-regexp (written)
+  "Return a regexp matching WRITTEN as `th-tts-pronunciations' describes.
+To be matched with `case-fold-search' nil and the standard syntax table."
+  (let ((fold (string= written (downcase written)))
+        (word-char (lambda (c) (string-match-p "[[:alnum:]]" (string c)))))
+    (concat (if (funcall word-char (aref written 0)) "\\b" "")
+            (mapconcat (lambda (c)
+                         (if (and fold (/= c (upcase c)))
+                             (format "[%c%c]" c (upcase c))
+                           (regexp-quote (string c))))
+                       written "")
+            (if (funcall word-char (aref written (1- (length written)))) "\\b" ""))))
+
+(defun th-tts--preprocess-pronunciations (text)
+  "Replace words in TEXT as `th-tts-pronunciations' says."
+  (let ((entries (sort (seq-remove (lambda (e) (string-empty-p (car e)))
+                                   th-tts-pronunciations)
+                       :key (lambda (e) (- (length (car e)))))))
+    (if (null entries)
+        text
+      (let ((case-fold-search nil))
+        (with-syntax-table (standard-syntax-table)
+          (replace-regexp-in-string
+           (mapconcat (lambda (e) (th-tts--pronunciation-regexp (car e)))
+                      entries "\\|")
+           (lambda (match)
+             ;; an exact entry first, then one matching without case
+             (or (cdr (assoc match entries))
+                 (cdr (seq-find (lambda (e)
+                                  (and (string= (car e) (downcase (car e)))
+                                       (string= (car e) (downcase match))))
+                                entries))
+                 match))
+           text t t))))))
 
 (defun th-tts--split-into-sentences (beg end)
   "Split the text between BEG and END into a list of sentences.

@@ -351,6 +351,49 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
         (should (equal (buffer-substring-no-properties beg end)
                        "Dr. Who met Mr. Smith."))))))
 
+;;;; Pronunciations
+
+(ert-deftest th-tts-test-pronunciations ()
+  (let ((th-tts-pronunciations
+         '(("alist" . "a-list") ("e.g." . "for example") ("US" . "U S")
+           ("plist" . "p-list") ("a-list" . "SHOULD NOT CHAIN") ("" . "x"))))
+    (pcase-dolist
+        (`(,in ,out)
+         '(("An alist, e.g. this." "An a-list, for example this.")
+           ;; lowercase entries ignore case
+           ("Alist and ALIST." "a-list and a-list.")
+           ;; whole words only
+           ("A specialist's alists." "A specialist's alists.")
+           ("the.g. stays" "the.g. stays")
+           ;; an entry with capitals matches only exactly
+           ("The US and us." "The U S and us.")
+           ;; one pass: replacements are not replaced again
+           ("a-list" "SHOULD NOT CHAIN")
+           ("alist" "a-list")
+           ;; replacement text is literal
+           ("plist" "p-list")))
+      (should (equal (cons in (th-tts--preprocess-pronunciations in))
+                     (cons in out))))
+    ;; longest first: "e.g." wins over a shorter overlapping entry
+    (let ((th-tts-pronunciations '(("e" . "E") ("e.g." . "for example"))))
+      (should (equal (th-tts--preprocess-pronunciations "e.g. e")
+                     "for example E")))
+    ;; a backslash in the replacement is not a back-reference
+    (let ((th-tts-pronunciations '(("foo" . "a\\1b"))))
+      (should (equal (th-tts--preprocess-pronunciations "foo") "a\\1b")))
+    ;; nothing configured: unchanged
+    (let ((th-tts-pronunciations nil))
+      (should (equal (th-tts--preprocess-pronunciations "alist") "alist")))))
+
+(ert-deftest th-tts-test-pronunciations-in-chunks ()
+  "Pronunciations apply to the text sent, not the chunk positions, buffer-locally."
+  (with-temp-buffer
+    (insert "Use an alist here. Done.")
+    (setq-local th-tts-pronunciations '(("alist" . "a-list")))
+    (let ((th-tts-sentence-end-double-space nil))
+      (should (equal (th-tts--split-into-sentences (point-min) (point-max))
+                     '(("Use an a-list here." 1 19) ("Done." 20 25)))))))
+
 ;;;; Reading a paragraph
 
 (defconst th-tts-test--paragraphs
