@@ -612,6 +612,9 @@ came from, which must be current."
     (or (and th-tts-first-chunk-max-length
              sentences
              (> (length text) th-tts-first-chunk-max-length)
+             ;; Only if it is the buffer text as usual: the pieces are made
+             ;; from that, which would undo e.g. how a table row is read
+             (equal text (car (th-tts--chunk-entry beg end)))
              (save-excursion
                (goto-char (min end (+ beg th-tts-first-chunk-max-length)))
                (let ((bound (+ beg th-tts--first-chunk-min-length))

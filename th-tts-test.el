@@ -662,6 +662,18 @@ MAX defaults to 40; `none' stands for nil."
                                     (th-tts--split-into-sentences (point-min) (point-max))))
                      '("See this page, and that for some more details here."))))))
 
+(ert-deftest th-tts-test-split-first-chunk-table-row ()
+  "A long table row is not split, as that would bring back its markup."
+  (with-temp-buffer
+    (insert "| one two three four, five six | seven eight nine ten |\n| b | c |\nEnd.")
+    (org-mode)
+    (let ((th-tts-org-blocks '((table . read)))
+          (th-tts-first-chunk-max-length 40))
+      (should (equal (mapcar #'car (th-tts--split-first-chunk
+                                    (th-tts--split-text (point-min) (point-max))))
+                     '("one two three four, five six, seven eight nine ten"
+                       "b, c" "End."))))))
+
 (ert-deftest th-tts-test-split-first-chunk-session ()
   "Reading starts with the short piece, and highlighting covers each piece."
   (th-tts-test--with-session-env
