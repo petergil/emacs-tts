@@ -113,7 +113,7 @@ The default cannot check anything and reports healthy."
                    :command cmd :noquery t
                    :buffer (get-buffer-create th-tts-log-buffer-name)
                    :filter #'th-tts--log-filter)
-     30.0 (float-time))))
+     30 (float-time))))
 
 (defun th-tts--poll-health (backend process timeout start)
   "Poll BACKEND's health every second until healthy or TIMEOUT seconds after START.

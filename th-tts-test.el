@@ -973,6 +973,20 @@ In two paragraphs, with point where the \"|\" in AT is."
           (th-tts--delete-session-files-on-exit)
           (should-not (file-exists-p dir)))))))
 
+(ert-deftest th-tts-test-failed-deletion-is-retried-on-exit ()
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
+      (ert-with-test-buffer (:name "src")
+        (insert th-tts-test--text)
+        (should (th-tts-test--run-session (current-buffer)))
+        (let ((dir (car (th-tts-test--session-files))))
+          (cl-letf (((symbol-function 'delete-directory)
+                     (lambda (&rest _) (signal 'file-error '("Busy")))))
+            (th-tts-stop))
+          (should (file-directory-p dir))
+          (th-tts--delete-session-files-on-exit)
+          (should-not (file-exists-p dir)))))))
+
 (ert-deftest th-tts-test-delete-guard ()
   "Only th-tts-* directories directly in variable `temporary-file-directory' are deleted."
   (let* ((outside (make-temp-file "th-tts-guard-" t
@@ -1102,10 +1116,14 @@ In two paragraphs, with point where the \"|\" in AT is."
 (cl-defstruct (th-tts-test-failing (:include th-tts-test-stub)
                                    (:constructor th-tts-test-failing-create))
   "A stub backend failing for sentences matching a regexp."
-  (fail-re nil))
+  (fail-re nil)
+  (signal nil :documentation "Whether to signal an error instead of reporting it."))
 
 (cl-defmethod th-tts-generate ((backend th-tts-test-failing) text file _settings callback)
   "Write FILE, then fail if TEXT matches BACKEND's regexp, via CALLBACK."
+  (when (and (th-tts-test-failing-signal backend)
+             (string-match-p (th-tts-test-failing-fail-re backend) text))
+    (error "Cannot even start"))
   (with-temp-file file (insert "not really audio"))
   (th-tts-test--done-process
    callback (if (string-match-p (th-tts-test-failing-fail-re backend) text)
@@ -1172,6 +1190,52 @@ In two paragraphs, with point where the \"|\" in AT is."
         (should (th-tts-test--wait
                  (lambda () (eq (th-tts--session-status th-tts--current-session) 'paused)) 5))
         (should (equal (th-tts-test--statuses) '(ready error error)))))))
+
+(ert-deftest th-tts-test-signalled-errors ()
+  "An error when starting a request or playback fails that sentence only."
+  (pcase-dolist (`(,fail-re ,playable ,statuses)
+                 '(("first" t (error ready ready))
+                   ("second" t (ready error ready))
+                   ("." t (error error error))
+                   (nil nil (error error error))))
+    (th-tts-test--with-session-env
+      (let ((th-tts-backends (list (if fail-re
+                                       (th-tts-test-failing-create
+                                        :name "f" :fail-re fail-re :signal t)
+                                     (th-tts-test-stub-create :name "stub"))))
+            (th-tts-play-function (if playable
+                                      th-tts-play-function
+                                    (lambda (&rest _) (error "No player")))))
+        (ert-with-test-buffer (:name "src")
+          (insert th-tts-test--text)
+          (th-tts-test--capturing-messages msgs
+            (th-tts-read)
+            (should (th-tts-test--wait
+                     (lambda () (eq (th-tts--session-status th-tts--current-session) 'paused))
+                     5))
+            (should (equal (th-tts-test--statuses) statuses))
+            (should (= (length (th-tts-test--errors msgs)) (cl-count 'error statuses))))
+          (with-current-buffer th-tts-log-buffer-name
+            (should (string-search (if playable "Cannot even start" "No player")
+                                   (buffer-string)))))))))
+
+(ert-deftest th-tts-test-signalled-errors-long-session ()
+  "Many errors in a row do not nest, and stopping cancels the next one."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-failing-create
+                                  :name "f" :fail-re "." :signal t))))
+      (ert-with-test-buffer (:name "src")
+        (dotimes (i 1000) (insert (format "Sentence %d.  " i)))
+        (let ((inhibit-message t))
+          (th-tts-read)
+          (th-tts-stop)
+          (th-tts-test--wait #'ignore 0.1)
+          (should-not (memq 'error (th-tts-test--statuses)))
+          (th-tts-read)
+          (should (th-tts-test--wait
+                   (lambda () (eq (th-tts--session-status th-tts--current-session) 'paused))
+                   20))
+          (should (cl-every (lambda (status) (eq status 'error)) (th-tts-test--statuses))))))))
 
 (ert-deftest th-tts-test-playback-error-advances ()
   "A chunk whose playback fails is marked failed and playback goes on."

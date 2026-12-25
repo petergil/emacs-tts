@@ -214,7 +214,7 @@ see `th-tts-sentence-end-double-space'."
      ,@body))
 
 (defconst th-tts--word-boundary-before
-  ;; Grouped: an ungrouped \\| would take everything concatenated after
+  ;; Grouped: an ungrouped \| would take everything concatenated after
   ;; it as the second alternative
   (concat "\\(?:" (rx (or bol (any " \t(\"'“‘[«"))) "\\)")
   "Regexp for what may precede an abbreviation.")
@@ -436,6 +436,8 @@ Refuses, with a log entry, if the directory is not one th-tts made."
           (t (condition-case err
                  (delete-directory dir t)
                (file-error
+                ;; Remember it, to try again when Emacs exits
+                (setf (th-tts--session-dir session) dir)
                 (th-tts--log "th-tts--session-delete-files"
                              (format "could not delete %s: %s"
                                      dir (error-message-string err)))))))))
@@ -706,6 +708,16 @@ before killing it, so what was cancelled is not taken for a failure."
                doing (th-tts--chunk-index chunk) th-tts-log-buffer-name))
     t))
 
+(defun th-tts--call-with-callback (callback function &rest args)
+  "Call FUNCTION with ARGS and CALLBACK, and return the process it starts.
+If it signals an error, for example as a program is not installed, pass
+that to CALLBACK like the errors of a process: later, so that errors in
+many chunks in a row do not nest.  Then return the timer that does so,
+which stands in for the process in the chunk."
+  (condition-case err
+      (apply function (append args (list callback)))
+    (error (run-at-time 0 nil callback (error-message-string err)))))
+
 (defun th-tts--chunk-generate-audio (chunk)
   "Generate the audio file for CHUNK using the backend in use."
   (let* ((session th-tts--current-session)
@@ -737,8 +749,7 @@ before killing it, so what was cancelled is not taken for a failure."
       (setf (th-tts--chunk-file chunk) temp-file
             (th-tts--chunk-status chunk) 'requesting
             proc
-            (th-tts-generate
-             backend chunk-text temp-file settings
+            (th-tts--call-with-callback
              (lambda (err)
                (when (th-tts--chunk-finished chunk session proc err
                                              "generating audio for")
@@ -746,7 +757,8 @@ before killing it, so what was cancelled is not taken for a failure."
                             ;; not when paused while waiting for it
                             (eq (th-tts--session-status session) 'playing))
                    (if err (th-tts-next) (th-tts-play)))
-                 (th-tts--session-changed))))
+                 (th-tts--session-changed)))
+             #'th-tts-generate backend chunk-text temp-file settings)
             (th-tts--chunk-proc chunk) proc))))
 
 (defun th-tts--chunk-play (chunk)
@@ -767,7 +779,7 @@ before killing it, so what was cancelled is not taken for a failure."
                                             (let ((overlay (make-overlay beg end buffer)))
                                               (overlay-put overlay 'face 'th-tts-highlight)
                                               overlay))
-            proc (funcall th-tts-play-function file callback)
+            proc (th-tts--call-with-callback callback th-tts-play-function file)
             (th-tts--chunk-proc chunk) proc)
       ;; Ensure the playing chunk is visible in its window if possible
       (when (and th-tts-enable-autoscroll (buffer-live-p buffer))
