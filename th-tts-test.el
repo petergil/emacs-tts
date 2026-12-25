@@ -333,6 +333,28 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
     (should (equal (th-tts-test--split-single-spaced "A Foo. bar. Dr. Who.")
                    '("A Foo. bar." "Dr." "Who.")))))
 
+(ert-deftest th-tts-test-abbreviations-regexp-is-reused ()
+  "The regexp is made once, and again only when the list changes."
+  (let ((th-tts-abbreviations (list "Foo"))
+        (th-tts--abbreviations-regexp-cache nil)
+        (text "A Foo. bar. A Baz. bar. End.")
+        (made 0))
+    (cl-letf* ((regexp-opt (symbol-function 'regexp-opt))
+               ((symbol-function 'regexp-opt)
+                (lambda (&rest args) (cl-incf made) (apply regexp-opt args))))
+      (dotimes (_ 2)
+        (should (equal (th-tts-test--split-single-spaced text)
+                       '("A Foo. bar." "A Baz." "bar." "End."))))
+      (should (= made 1))
+      ;; changed in place
+      (setcar th-tts-abbreviations "Baz")
+      (should (equal (th-tts-test--split-single-spaced text)
+                     '("A Foo." "bar." "A Baz. bar." "End.")))
+      (should (= made 2))
+      (let ((th-tts-abbreviations nil))
+        (should (equal (th-tts-test--split-single-spaced text)
+                       '("A Foo." "bar." "A Baz." "bar." "End.")))))))
+
 (ert-deftest th-tts-test-sentence-bounds-over-abbreviations ()
   "`th-tts-read-sentence' reads the whole sentence, from any part of it."
   (with-temp-buffer

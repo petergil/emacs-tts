@@ -217,19 +217,34 @@ see `th-tts-sentence-end-double-space'."
   (concat "\\(?:" (rx (or bol (any " \t(\"'“‘[«"))) "\\)")
   "Regexp for what may precede an abbreviation.")
 
+(defvar th-tts--abbreviations-regexp-cache nil
+  "Cons of a copy of `th-tts-abbreviations' and the regexp made from it.")
+
+(defun th-tts--abbreviations-regexp ()
+  "Return a regexp matching any of `th-tts-abbreviations' and its period.
+It is kept until the option changes: making it for every sentence created
+so much garbage that collecting it took most of the time of splitting a
+long text."
+  (unless (equal (car th-tts--abbreviations-regexp-cache) th-tts-abbreviations)
+    (setq th-tts--abbreviations-regexp-cache
+          ;; a copy, to notice changes made to the list in place
+          (cons (copy-sequence th-tts-abbreviations)
+                (concat th-tts--word-boundary-before
+                        (regexp-opt th-tts-abbreviations) "\\."))))
+  (cdr th-tts--abbreviations-regexp-cache))
+
 (defun th-tts--abbreviation-before-point-p ()
   "Return non-nil if the period just before point ends an abbreviation.
 See `th-tts-abbreviations'."
   (let ((case-fold-search t)
         (bol (line-beginning-position)))
-    (or (and th-tts-abbreviations
-             (looking-back (concat th-tts--word-boundary-before
-                                   (regexp-opt th-tts-abbreviations) "\\.")
-                           bol))
-        ;; single letters with periods: e.g. i.e. U.S. J.
-        (looking-back (concat th-tts--word-boundary-before (rx (+ alpha "."))) bol)
-        ;; a list number: "1." alone at the start of a line
-        (looking-back (rx bol (* blank) (+ digit) ".") bol))))
+    (and (eq (char-before) ?.)
+         (or (and th-tts-abbreviations
+                  (looking-back (th-tts--abbreviations-regexp) bol))
+             ;; single letters with periods: e.g. i.e. U.S. J.
+             (looking-back (concat th-tts--word-boundary-before (rx (+ alpha "."))) bol)
+             ;; a list number: "1." alone at the start of a line
+             (looking-back (rx bol (* blank) (+ digit) ".") bol)))))
 
 (defun th-tts--sentence-continues-p ()
   "Return non-nil if the sentence ending at point continues past it.
