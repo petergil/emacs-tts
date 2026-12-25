@@ -107,22 +107,31 @@ The default cannot check anything and reports healthy."
                              (th-tts-backend-name backend))))
         (name (th-tts-backend-name backend)))
     (message "TTS: starting %s..." name)
-    (make-process :name (format "th-tts-server-%s" name)
-                  :command cmd :noquery t
-                  :buffer (get-buffer-create th-tts-log-buffer-name)
-                  :filter #'th-tts--log-filter)
-    (th-tts--poll-health backend 30.0 (float-time))))
+    (th-tts--poll-health
+     backend
+     (make-process :name (format "th-tts-server-%s" name)
+                   :command cmd :noquery t
+                   :buffer (get-buffer-create th-tts-log-buffer-name)
+                   :filter #'th-tts--log-filter)
+     30.0 (float-time))))
 
-(defun th-tts--poll-health (backend timeout start)
-  "Poll BACKEND's health every second until healthy or TIMEOUT seconds after START."
+(defun th-tts--poll-health (backend process timeout start)
+  "Poll BACKEND's health every second until healthy or TIMEOUT seconds after START.
+Also stop if PROCESS, the start command, has failed.  That it has ended is
+no failure in itself: it may have started the server in the background."
   (th-tts-server-check-health
    backend
    (lambda (err)
      (cond ((null err) (message "TTS: %s is ready." (th-tts-backend-name backend)))
+           ((/= 0 (process-exit-status process))
+            (message "TTS: %s failed to start (exit status %d). Check buffer %s for details."
+                     (th-tts-backend-name backend) (process-exit-status process)
+                     th-tts-log-buffer-name))
            ((< timeout (- (float-time) start))
             (message "TTS: %s did not become healthy within %ss: %s"
                      (th-tts-backend-name backend) timeout err))
-           (t (run-at-time 1 nil #'th-tts--poll-health backend timeout start))))))
+           (t (run-at-time 1 nil #'th-tts--poll-health
+                           backend process timeout start))))))
 
 ;;;; curl helper shared by HTTP backends
 

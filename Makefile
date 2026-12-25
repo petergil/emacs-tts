@@ -3,10 +3,14 @@ SHELLCHECK ?= shellcheck
 # Number of processes to split the tests over; empty for the default
 SHARDS ?=
 
-.PHONY: test lint lint-shellcheck lint-emacs pre-commit install-hooks
+.PHONY: test coverage lint lint-shellcheck lint-emacs pre-commit install-hooks
 
 test:
 	EMACS="$(EMACS)" scripts/run-tests.sh $(SHARDS)
+
+coverage:
+	$(EMACS) -Q --batch -L . -l scripts/coverage.el \
+		$(filter-out %-test.el,$(wildcard *.el))
 
 lint: lint-shellcheck lint-emacs
 

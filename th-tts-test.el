@@ -1575,6 +1575,112 @@ s.handle_request()
       (delete-file record)
       (delete-file file))))
 
+;;;; Starting a server
+
+(defconst th-tts-test--slow-server
+  "import http.server, sys
+class H(http.server.BaseHTTPRequestHandler):
+    asked = 0
+    def do_GET(self):
+        H.asked += 1
+        ready = H.asked > 1 and self.path == '/health'
+        self.send_response(200 if ready else 503); self.end_headers()
+        self.wfile.write(b'{}' if ready else b'{\"error\": \"still loading\"}')
+    def log_message(self, *a): pass
+print('stand-in server started', flush=True)
+http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
+"
+  "An HTTP server that is healthy from the second time it is asked.")
+
+(defun th-tts-test--free-port ()
+  "Return a TCP port on 127.0.0.1 that nothing listens to."
+  (let ((server (make-network-process :name "th-tts-test-port" :server t :noquery t
+                                      :host "127.0.0.1" :service t :family 'ipv4)))
+    (prog1 (process-contact server :service)
+      (delete-process server))))
+
+(ert-deftest th-tts-test-start-server ()
+  "The server is started, and asked until it is ready."
+  (skip-unless (executable-find "python3"))
+  (let* ((port (number-to-string (th-tts-test--free-port)))
+         (th-tts-current-backend nil)
+         (th-tts-backends
+          (list (th-tts-openai-create
+                 :name "slow" :url (concat "http://127.0.0.1:" port) :health-path "/health"
+                 :start-command (list "python3" "-I" "-c" th-tts-test--slow-server port)))))
+    (unwind-protect
+        (th-tts-test--capturing-messages msgs
+          (call-interactively #'th-tts-start-server)
+          (should (member "TTS: starting slow..." msgs))
+          (should-not (member "TTS: slow is ready." msgs))
+          (should (process-live-p (get-process "th-tts-server-slow")))
+          (should (th-tts-test--wait (lambda () (member "TTS: slow is ready." msgs)) 15))
+          ;; what the server prints is in the log
+          (with-current-buffer th-tts-log-buffer-name
+            (should (string-search "[th-tts-server-slow] stand-in server started"
+                                   (buffer-string)))))
+      (when-let* ((process (get-process "th-tts-server-slow")))
+        (delete-process process)))))
+
+(ert-deftest th-tts-test-start-server-gives-up ()
+  "A server that is not ready in time is reported, with the reason."
+  (let ((backend (th-tts-openai-create
+                  :name "dead" :health-path "/health"
+                  :url (format "http://127.0.0.1:%d" (th-tts-test--free-port)))))
+    (th-tts-test--capturing-messages msgs
+      ;; started ten seconds ago, with five to get ready, by a command that
+      ;; may well have ended, as "podman run -d" does
+      (let ((process (th-tts-test--done-process #'ignore)))
+        (should (th-tts-test--wait (lambda () (not (process-live-p process))) 5))
+        (th-tts--poll-health backend process 5 (- (float-time) 10)))
+      (should (th-tts-test--wait
+               (lambda ()
+                 (cl-some (lambda (message)
+                            (string-match-p
+                             (rx bos "TTS: dead did not become healthy within 5s: " nonl)
+                             message))
+                          msgs))
+               10)))))
+
+(ert-deftest th-tts-test-start-server-command-fails ()
+  "If the start command fails that is reported, without waiting for the server.
+Unless there is a healthy server, for example one already running."
+  (let ((command '("sh" "-c" "echo no such image >&2; exit 3")))
+    (th-tts-test--capturing-messages msgs
+      (th-tts-server-start
+       (th-tts-openai-create
+        :name "broken" :health-path "/health" :start-command command
+        :url (format "http://127.0.0.1:%d" (th-tts-test--free-port))))
+      (should (th-tts-test--wait
+               (lambda ()
+                 (member (concat "TTS: broken failed to start (exit status 3). "
+                                 "Check buffer *th-tts-log* for details.")
+                         msgs))
+               5))
+      (with-current-buffer th-tts-log-buffer-name
+        (should (string-search "[th-tts-server-broken] no such image" (buffer-string))))
+      ;; and that is the end of it
+      (setq msgs nil)
+      (th-tts-test--wait #'ignore 1.5)
+      (should-not (cl-some (lambda (message) (string-search "broken" message)) msgs)))
+    (th-tts-test--capturing-messages msgs
+      (let ((process (th-tts-test--done-process #'ignore command)))
+        (should (th-tts-test--wait (lambda () (not (process-live-p process))) 5))
+        (th-tts--poll-health (th-tts-test-stub-create :name "running") process 5 (float-time))
+        (should (member "TTS: running is ready." msgs))))))
+
+(ert-deftest th-tts-test-start-server-without-checks ()
+  "Without a start command there is an error; without a health check, no waiting."
+  (should-error (th-tts-server-start (th-tts-test-stub-create :name "stub"))
+                :type 'user-error)
+  (th-tts-test--capturing-messages msgs
+    (th-tts-server-start (th-tts-test-stub-create :name "stub" :start-command '("true")))
+    (should (member "TTS: stub is ready." msgs)))
+  (let ((result 'none))
+    (th-tts-server-check-health (th-tts-openai-create :name "x" :url "http://127.0.0.1:1")
+                                (lambda (err) (setq result err)))
+    (should-not result)))
+
 ;;;; Integration with live servers
 
 (ert-deftest th-tts-test-kokoro-fastapi-live ()
