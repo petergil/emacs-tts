@@ -40,6 +40,14 @@ done
 
 grep -h '^ *SKIPPED' "$out"/*.log
 echo "Ran $ran of ${total:-?} tests in $jobs processes."
+# As ERT measured it: without starting Emacs, or processes that ended early
+sed -n 's/^Ran .*, \([0-9.]*\) sec)$/\1/p' "$out"/*.log | LC_ALL=C sort -n | LC_ALL=C awk '
+    { time[NR] = $1; sum += $1 }
+    END {
+        if (NR)
+            printf "Time per process: fastest %.1f s, average %.1f s, median %.1f s, slowest %.1f s\n",
+                time[1], sum / NR, (time[int((NR + 1) / 2)] + time[int(NR / 2) + 1]) / 2, time[NR]
+    }'
 # Also if a process ended early without saying so
 if ((failed)) || [[ $ran != "$total" ]]; then
     echo "FAILED"
