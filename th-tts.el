@@ -283,15 +283,38 @@ an outline heading itself."
                                   (looking-at (rx (* blank) eol))
                                   (looking-at paragraph-start)))))))))
 
+(defvar th-tts--paragraph nil
+  "While splitting text, (BEG . END) of the paragraph last looked at.
+END is the end of its text, as seen from anywhere from BEG on.  Nil when
+not splitting, to look it up each time.")
+
+(defun th-tts--forward-sentence-1 ()
+  "Do the same as `forward-sentence', faster in a long paragraph.
+That looks for the end of the paragraph from every sentence, so use what
+is in `th-tts--paragraph' if possible."
+  (if (not (and th-tts--paragraph
+                (eq forward-sentence-function #'forward-sentence-default-function)))
+      (forward-sentence)
+    (let ((pos (point)))
+      (unless (and (<= (car th-tts--paragraph) pos)
+                   (< pos (cdr th-tts--paragraph)))
+        (setq th-tts--paragraph
+              (cons pos (save-excursion (end-of-paragraph-text) (point)))))
+      ;; From here on as `forward-sentence-default-function' does it
+      (if (re-search-forward (sentence-end) (cdr th-tts--paragraph) t)
+          (skip-chars-backward " \t\n")
+        (goto-char (cdr th-tts--paragraph)))
+      (constrain-to-field nil pos t))))
+
 (defun th-tts--forward-sentence ()
   "Move to the end of the sentence, like `forward-sentence'.
 Unlike it, do not stop after an abbreviation that continues the sentence,
 see `th-tts--sentence-continues-p'."
-  (forward-sentence)
+  (th-tts--forward-sentence-1)
   (while (and (not (eobp))
               (th-tts--sentence-continues-p)
               (let ((pos (point)))
-                (forward-sentence)
+                (th-tts--forward-sentence-1)
                 (> (point) pos)))))
 
 (defun th-tts--backward-sentence ()
@@ -562,7 +585,8 @@ is left."
   "Split the text between BEG and END into a list of sentences.
 Each sentence is returned as (text beg end), see `th-tts--chunk-entry'.
 Sentences end as `th-tts-sentence-end-double-space' says."
-  (let (sentences)
+  (let ((th-tts--paragraph '(0 . 0))
+        sentences)
     (th-tts--with-sentence-rules
       (save-excursion
         (goto-char beg)
@@ -1198,9 +1222,10 @@ is stopped, which `th-tts-read' also does before starting a new one."
     (mapc #'th-tts--chunk-stop (th-tts--session-chunks th-tts--current-session))
     (th-tts--session-delete-files th-tts--current-session)
     ;; Detach the chunks' markers: each live marker slows down editing of
-    ;; its buffer a little, and a long session has two per sentence
-    (cl-loop for chunk across (th-tts--session-chunks th-tts--current-session)
-             do (dolist (m (list (th-tts--chunk-beg chunk) (th-tts--chunk-end chunk)))
+    ;; its buffer a little, and a long session has two per sentence.  Last
+    ;; made first: Emacs searches for each from the newest one on
+    (cl-loop for chunk across (reverse (th-tts--session-chunks th-tts--current-session))
+             do (dolist (m (list (th-tts--chunk-end chunk) (th-tts--chunk-beg chunk)))
                   (when (markerp m) (set-marker m nil))))
     (when (called-interactively-p 'interactive)
       (message "TTS: Session stopped."))

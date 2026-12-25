@@ -494,6 +494,24 @@ FROM is where the first match starts, TO where the next one after ends."
   (let ((th-tts-org-date-format "%B %-d"))
     (should (equal (th-tts-test--org-texts "<2026-12-24 Thu>") '("December 24")))))
 
+(ert-deftest th-tts-test-long-paragraph ()
+  "The end of a paragraph is not looked for from each of its sentences.
+In modes with their own idea of a sentence, that is used."
+  (with-temp-buffer
+    (dotimes (i 100) (insert (format "Sentence %d.\n" i)))
+    (insert "\nNew paragraph. Its end")
+    (let ((th-tts-sentence-end-double-space nil)
+          (looked 0))
+      (cl-letf* ((end-of-paragraph-text (symbol-function 'end-of-paragraph-text))
+                 ((symbol-function 'end-of-paragraph-text)
+                  (lambda () (cl-incf looked) (funcall end-of-paragraph-text))))
+        (let ((texts (mapcar #'car (th-tts--split-text (point-min) (point-max)))))
+          (should (= (length texts) 102))
+          (should (equal (last texts 3) '("Sentence 99." "New paragraph." "Its end")))))
+      (should (< 0 looked 10))
+      (setq-local forward-sentence-function (lambda (&optional _) (forward-line 50)))
+      (should (= (length (th-tts--split-text (point-min) (point-max))) 3)))))
+
 (ert-deftest th-tts-test-org-link-without-description ()
   (should (equal (th-tts-test--org-texts "See [[file:foo.org]] and [[x][the y]].")
                  '("See file:foo.org and the y.")))
