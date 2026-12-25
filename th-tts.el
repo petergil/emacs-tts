@@ -355,16 +355,22 @@ in which case it is BACKEND's default voice."
 (defun th-tts--ffplay-play-audio (file callback)
   "Play the audio FILE using ffplay.
 Call CALLBACK with error or nil when playback finishes."
-  (make-process
-   :name "th-tts-ffplay"
-   :command (list "ffplay" "-nodisp" "-autoexit" "-v" "level+error" file)
-   :noquery t
-   :buffer (get-buffer-create th-tts-log-buffer-name)
-   :filter #'th-tts--log-filter
-   :sentinel (lambda (_proc event)
-               (funcall callback
-                        (unless (string= event "finished\n")
-                          (string-trim event))))))
+  (let ((process-environment
+         ;; What volume controls show instead of "ffplay"; these are
+         ;; variables of SDL, which ffplay plays audio with
+         (append '("SDL_AUDIO_DEVICE_APP_NAME=Emacs TTS"
+                   "SDL_AUDIO_DEVICE_STREAM_NAME=Reading")
+                 process-environment)))
+    (make-process
+     :name "th-tts-ffplay"
+     :command (list "ffplay" "-nodisp" "-autoexit" "-v" "level+error" file)
+     :noquery t
+     :buffer (get-buffer-create th-tts-log-buffer-name)
+     :filter #'th-tts--log-filter
+     :sentinel (lambda (_proc event)
+                 (funcall callback
+                          (unless (string= event "finished\n")
+                            (string-trim event)))))))
 
 ;;;; Data Structures
 

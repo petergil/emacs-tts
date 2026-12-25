@@ -1147,6 +1147,18 @@ MAX defaults to 40; `none' stands for nil."
                  (lambda () (eq (th-tts--session-status th-tts--current-session) 'paused)) 5))
         (should (eq (th-tts--chunk-status (th-tts--session-chunk 2)) 'ready))))))
 
+;;;; Playing audio
+
+(ert-deftest th-tts-test-ffplay-application-name ()
+  "Ffplay is told what to call itself, and only ffplay."
+  (let ((before (copy-sequence process-environment))
+        name)
+    (cl-letf (((symbol-function 'make-process)
+               (lambda (&rest _) (setq name (getenv "SDL_AUDIO_DEVICE_APP_NAME")))))
+      (th-tts--ffplay-play-audio "x.wav" #'ignore))
+    (should (equal name "Emacs TTS"))
+    (should (equal process-environment before))))
+
 ;;;; Prefetching
 
 (defmacro th-tts-test--with-long-session (count &rest body)
