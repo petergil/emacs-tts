@@ -401,10 +401,13 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
           "TITLE: My notes. AUTHOR: Someone. Intro here.")
          ("#+FILETAGS: :a:b:\n" "FILETAGS: a, b.")
          ("* Heading\n:PROPERTIES:\n:CUSTOM_ID: x-y\n:Effort:   1:30\n:END:\nBody."
-          "Heading. CUSTOM ID: x-y. Effort: 1:30." "Body.")
+          "Heading. CUSTOM ID: x-y. Effort: 1 hour 30 minutes." "Body.")
          ("** TODO Heading   :work:home:\nBody." "TODO Heading, work, home. Body.")
          ("Is *bold /and italic/* or =*code*= ok?" "Is bold and italic or *code* ok?")
          ("*Bold* first." "Bold first.")
+         ("Some /italic text/, _underlined_ and +struck+."
+          "Some italic text, underlined and struck.")
+         ("Paths like /usr/share/emacs stay." "Paths like /usr/share/emacs stay.")
          ;; not markup
          ("Take 2 * 3 * 4 and a:b:c." "Take 2 * 3 * 4 and a:b:c.")
          ("#+begin_src sh\nls *a* b\n#+end_src"
@@ -413,6 +416,51 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
          ("See [[https://x.org][the\npage]] now." "See the page now.")))
     (should (equal (cons text (th-tts-test--org-chunks text))
                    (cons text chunks)))))
+
+(ert-deftest th-tts-test-org-timestamps ()
+  (pcase-dolist
+      (`(,text ,spoken)
+       '(("Due <2026-12-24 Thu>, ok." "Due Thursday, December 24, 2026, ok.")
+         ("On [2026-12-04 Fri 9:05] too." "On Friday, December 4, 2026 at 9:05 too.")
+         ("SCHEDULED: <2026-12-24 Thu 14:00 .+1w -3d>"
+          "SCHEDULED: Thursday, December 24, 2026 at 14:00, repeating every week.")
+         ("<2026-12-24 Thu ++2m>" "Thursday, December 24, 2026, repeating every 2 months")
+         ("#+DATE: <2026-12-24 Thu>" "DATE: Thursday, December 24, 2026.")
+         ;; ranges: within a day, both ways of writing it
+         ("At <2026-12-24 Thu 10:00-11:30> here."
+          "At From Thursday, December 24, 2026 at 10:00 to 11:30, duration 1 hour 30 minutes here.")
+         ("CLOCK: [2026-12-24 Thu 10:00]--[2026-12-24 Thu 11:01] =>  1:01"
+          "CLOCK: From Thursday, December 24, 2026 at 10:00 to 11:01, duration 1 hour 1 minute.")
+         ;; over midnight, computed; and the written duration wins
+         ("[2026-12-24 Thu 23:00]--[2026-12-26 Sat 01:00]"
+          "From Thursday, December 24, 2026 at 23:00 to Saturday, December 26, 2026 at 01:00, duration 1 day 2 hours")
+         ("[2026-12-24 Thu 10:00]--[2026-12-24 Thu 11:00] => 0:45"
+          "From Thursday, December 24, 2026 at 10:00 to 11:00, duration 45 minutes")
+         ;; whole days, both counted, also over a change to summer time
+         ("<2026-12-24 Thu>--<2026-12-26 Sat>"
+          "From Thursday, December 24, 2026 to Saturday, December 26, 2026, duration 3 days")
+         ("<2026-03-28 Sat>--<2026-03-30 Mon>"
+          "From Saturday, March 28, 2026 to Monday, March 30, 2026, duration 3 days")
+         ;; no duration when it is unknown or negative
+         ("<2026-12-24 Thu 10:00>--<2026-12-26 Sat>"
+          "From Thursday, December 24, 2026 at 10:00 to Saturday, December 26, 2026")
+         ("<2026-12-24 Thu 10:00-09:00>"
+          "From Thursday, December 24, 2026 at 10:00 to 09:00")
+         ;; not in code, nor what is no timestamp
+         ("Type =<2026-12-24 Thu>= now." "Type <2026-12-24 Thu> now.")
+         ("#+begin_src c\n[2026-12-24 Thu]\n#+end_src"
+          "#+begin_src c [2026-12-24 Thu] #+end_src")
+         ("At 1:30 it ended." "At 1:30 it ended.")))
+    (should (equal (cons text (th-tts-test--org-chunks text)) (list text spoken))))
+  (let ((th-tts-org-date-format "%B %-d"))
+    (should (equal (th-tts-test--org-chunks "<2026-12-24 Thu>") '("December 24")))))
+
+(ert-deftest th-tts-test-org-effort ()
+  (pcase-dolist (`(,value ,spoken) '(("0:20" "20 minutes") ("2h 5min" "2 hours 5 minutes")
+                                     ("1d" "1 day") ("0:00" "0 minutes") ("soon" "soon")))
+    (should (equal (th-tts-test--org-chunks
+                    (format "* H\n:PROPERTIES:\n:Effort: %s\n:END:\n" value))
+                   (list (format "H. Effort: %s." spoken))))))
 
 (ert-deftest th-tts-test-org-markup-other-modes ()
   "Outside Org, text that looks like Org markup is left alone."
