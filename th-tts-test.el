@@ -4,6 +4,9 @@
 
 ;; Run with "make test", or see the README for running them in one Emacs.
 ;;
+;; Tests tagged `:slow' take about 0.4 seconds or more; "make test" spreads
+;; them over its processes, and gives those fewer other tests.
+;;
 ;; Tests tagged `:integration' talk to live servers and are skipped when the
 ;; server is not reachable: Kokoro-FastAPI on 127.0.0.1:8880 and lemonade on
 ;; localhost:13305 (the presets' defaults).  No audio is played: sessions use
@@ -1132,6 +1135,7 @@ In two paragraphs, with point where the \"|\" in AT is."
                              (th-tts--session-chunks th-tts--current-session))))))))
 
 (ert-deftest th-tts-test-pause-next-stop-while-playing-are-silent ()
+  :tags '(:slow)
   (th-tts-test--with-session-env
     (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
           (th-tts-test--play-command '("sleep" "10")))
@@ -1198,6 +1202,7 @@ In two paragraphs, with point where the \"|\" in AT is."
 
 (ert-deftest th-tts-test-pause-while-waiting-for-audio ()
   "Pausing before the current chunk is ready keeps it paused; Play resumes."
+  :tags '(:slow)
   (th-tts-test--with-session-env
     (let ((th-tts-backends (list (th-tts-test-stub-create :name "slow"
                                                           :command '("sleep" "0.3"))))
@@ -1283,6 +1288,7 @@ In two paragraphs, with point where the \"|\" in AT is."
 
 (ert-deftest th-tts-test-signalled-errors-long-session ()
   "Many errors in a row do not nest, and stopping cancels the next one."
+  :tags '(:slow)
   (th-tts-test--with-session-env
     (let ((th-tts-backends (list (th-tts-test-failing-create
                                   :name "f" :fail-re "." :signal t))))
@@ -1336,6 +1342,7 @@ In two paragraphs, with point where the \"|\" in AT is."
 
 (ert-deftest th-tts-test-next-on-last-sentence ()
   "Next on the playing last sentence keeps it playing; its end pauses."
+  :tags '(:slow)
   (th-tts-test--with-session-env
     (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
           (th-tts-test--play-command '("sleep" "0.5")))
@@ -1479,6 +1486,7 @@ As a string of their first two letters.  Fails if that takes too long."
 
 (ert-deftest th-tts-test-autoscroll ()
   "The window goes to a sentence that is not visible, if enabled."
+  :tags '(:slow)
   (dolist (enabled '(t nil))
     (let ((th-tts-enable-autoscroll enabled))
       (th-tts-test--with-long-session 1
@@ -1727,6 +1735,7 @@ http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
 
 (ert-deftest th-tts-test-start-server ()
   "The server is started, and asked until it is ready."
+  :tags '(:slow)
   (skip-unless (executable-find "python3"))
   (let* ((port (number-to-string (th-tts-test--free-port)))
          (th-tts-current-backend nil)
@@ -1771,6 +1780,7 @@ http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()
 (ert-deftest th-tts-test-start-server-command-fails ()
   "If the start command fails that is reported, without waiting for the server.
 Unless there is a healthy server, for example one already running."
+  :tags '(:slow)
   (let ((command '("sh" "-c" "echo no such image >&2; exit 3")))
     (th-tts-test--capturing-messages msgs
       (th-tts-server-start
@@ -1810,7 +1820,7 @@ Unless there is a healthy server, for example one already running."
 ;;;; Integration with live servers
 
 (ert-deftest th-tts-test-kokoro-fastapi-live ()
-  :tags '(:integration)
+  :tags '(:integration :slow)
   (skip-unless (th-tts-test--reachable-p "http://127.0.0.1:8880/health"))
   (let ((b (th-tts-make-kokoro-fastapi)) health)
     (th-tts-server-check-health b (lambda (e) (setq health (list e))))
@@ -1855,7 +1865,7 @@ Unless there is a healthy server, for example one already running."
 
 (ert-deftest th-tts-test-session-live ()
   "A whole session against Kokoro-FastAPI, with a buffer-local voice."
-  :tags '(:integration)
+  :tags '(:integration :slow)
   (skip-unless (th-tts-test--reachable-p "http://127.0.0.1:8880/health"))
   (th-tts-test--with-session-env
     (let ((th-tts-backends (list (th-tts-make-kokoro-fastapi))))

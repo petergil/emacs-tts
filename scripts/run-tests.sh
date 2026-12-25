@@ -16,17 +16,22 @@ out=$(mktemp -d) || exit 2
 trap 'rm -rf "$out"' EXIT
 trap 'kill $(jobs -p) 2>/dev/null; wait; exit 130' INT TERM
 
-# Process number SHARD runs every JOBS-th test, starting with that one
+# Each process deals out all tests in the same way, and runs those that go to
+# number SHARD.  A test goes to the process with the least to do so far, slow
+# ones first and counting as much as 20 others.
 run_shard='
 (let* ((shard (string-to-number (getenv "SHARD")))
-       (jobs (string-to-number (getenv "JOBS")))
-       (names (sort (mapcar (function ert-test-name) (ert-select-tests t t))
-                    (function string<))))
-  (message "Total: %d" (length names))
-  (ert-run-tests-batch-and-exit
-   (cons (quote member)
-         (cl-loop for name in (nthcdr shard names) by (lambda (l) (nthcdr jobs l))
-                  collect name))))'
+       (loads (make-vector (string-to-number (getenv "JOBS")) 0))
+       (slow (lambda (test) (memq :slow (ert-test-tags test))))
+       (tests (sort (ert-select-tests t t)
+                    :key (lambda (test)
+                           (cons (if (funcall slow test) 0 1) (ert-test-name test)))))
+       (names (cl-loop for test in tests
+                       for to = (seq-position loads (seq-min loads))
+                       do (cl-incf (aref loads to) (if (funcall slow test) 20 1))
+                       when (= to shard) collect (ert-test-name test))))
+  (message "Total: %d" (length tests))
+  (ert-run-tests-batch-and-exit (cons (quote member) names)))'
 
 pids=()
 for ((i = 0; i < jobs; i++)); do
