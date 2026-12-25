@@ -408,6 +408,8 @@ playing it (status playing).")
   "Represents a multi-chunk TTS streaming session."
   (id (format-time-string "%Y%m%d%H%M%S"))
   (current-chunk-index 0 :documentation "Index of currently playing chunk.")
+  (last-requested nil :documentation "The chunk whose audio was requested last, or nil.
+See `th-tts--requesting-chunk'.")
   (status 'playing :documentation "playing | paused | stopped. Indicates session status.")
   (buffer nil :documentation "Buffer where TTS is playing; settings are read from it.")
   (chunks nil :type vector :documentation "Vector of `th-tts--chunk'.")
@@ -674,6 +676,12 @@ came from, which must be current."
 
 ;;;; Processing
 
+(defun th-tts--requesting-chunk ()
+  "Return the chunk of the current session being requested, or nil.
+As only one is requested at a time, that can only be the last one."
+  (when-let* ((chunk (th-tts--session-last-requested th-tts--current-session)))
+    (and (eq (th-tts--chunk-status chunk) 'requesting) chunk)))
+
 (defun th-tts--session-maybe-request-next-chunk ()
   "Request the next pending chunk in the current session, if it is time to.
 That is the first one from the current chunk on, at most
@@ -685,7 +693,7 @@ requested, or if the session is stopped."
            (end (if th-tts-prefetch-count
                     (min (length chunks) (+ current th-tts-prefetch-count 1))
                   (length chunks))))
-      (unless (cl-find 'requesting chunks :key #'th-tts--chunk-status)
+      (unless (th-tts--requesting-chunk)
         (when-let* ((chunk (cl-find 'pending chunks :key #'th-tts--chunk-status
                                     :start current :end end)))
           (th-tts--chunk-generate-audio chunk))))))
@@ -759,6 +767,7 @@ which stands in for the process in the chunk."
                            chunk-index (th-tts-backend-name backend) settings))
       (setf (th-tts--chunk-file chunk) temp-file
             (th-tts--chunk-status chunk) 'requesting
+            (th-tts--session-last-requested session) chunk
             proc
             (th-tts--call-with-callback
              (lambda (err)
@@ -952,7 +961,7 @@ and how many there are."
   (let* ((chunks (th-tts--session-chunks th-tts--current-session))
          (total (length chunks))
          (current (1+ (th-tts--session-current-chunk-index th-tts--current-session)))
-         (requesting (cl-position 'requesting chunks :key #'th-tts--chunk-status)))
+         (requesting (th-tts--requesting-chunk)))
     (concat (th-tts--playback-button 'prev (> current 1) #'th-tts-prev
                                      "Previous sentence" "No previous sentence")
             " "
@@ -966,7 +975,7 @@ and how many there are."
             (th-tts--playback-button 'stop t #'th-tts-stop
                                      "Stop playback and prefetching")
             (format " | %d" current)
-            (when requesting (format " / %d" (1+ requesting)))
+            (when requesting (format " / %d" (1+ (th-tts--chunk-index requesting))))
             (format " / %d" total))))
 
 (defun th-tts--header-line-format ()

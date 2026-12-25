@@ -1244,7 +1244,7 @@ In two paragraphs, with point where the \"|\" in AT is."
     (let ((th-tts-backends (list (th-tts-test-failing-create
                                   :name "f" :fail-re "." :signal t))))
       (ert-with-test-buffer (:name "src")
-        (dotimes (i 200) (insert (format "Sentence %d.\n" i)))
+        (dotimes (i 1000) (insert (format "Sentence %d.\n" i)))
         (let ((inhibit-message t))
           (th-tts-read)
           (th-tts-stop)
