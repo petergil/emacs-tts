@@ -2,9 +2,7 @@
 
 ;;; Commentary:
 
-;; Run with
-;;   emacs -Q --batch -L . -l th-tts-test.el -f ert-run-tests-batch-and-exit
-;; or, faster, with scripts/run-tests.sh.
+;; Run with "make test", or see the README for running them in one Emacs.
 ;;
 ;; Tests tagged `:integration' talk to live servers and are skipped when the
 ;; server is not reachable: Kokoro-FastAPI on 127.0.0.1:8880 and lemonade on
@@ -976,7 +974,7 @@ In two paragraphs, with point where the \"|\" in AT is."
           (should-not (file-exists-p dir)))))))
 
 (ert-deftest th-tts-test-delete-guard ()
-  "Only th-tts-* directories directly in `temporary-file-directory' are deleted."
+  "Only th-tts-* directories directly in variable `temporary-file-directory' are deleted."
   (let* ((outside (make-temp-file "th-tts-guard-" t
                                   nil nil))
          (parent (make-temp-file "guard-parent-" t))
