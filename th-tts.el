@@ -142,6 +142,27 @@ run in the buffer being read, with `th-tts-source-bounds' bound."
   :type '(repeat function)
   :group 'th-tts)
 
+(defcustom th-tts-org-blocks
+  '((src-block . announce) (example-block . announce) (fixed-width . announce)
+    (export-block . announce) (table . announce)
+    (comment . skip) (comment-block . skip)
+    (quote-block . announce) (verse-block . read) (center-block . read)
+    (special-block . read) (dynamic-block . read))
+  "How to read blocks and similar elements in Org buffers.
+An alist from the type of an Org element to one of:
+- `announce': say only what it is, e.g. \"Code block, python, 3 lines.\"
+  Quotes and other blocks of ordinary text are read, between \"Quote.\"
+  and \"Unquote.\", or the name of the block and its end.
+- `read': read the contents, without the lines that delimit the block.
+  Verse is read line by line, and a table row by row.
+- `skip': leave it out, without a word.
+A type that is not listed is read as any other text, delimiters included.
+When the text to read begins or ends within a code block, table or
+comment, or is exactly one, that part is always read as it is."
+  :type '(alist :key-type (symbol :tag "Element type")
+                :value-type (choice (const announce) (const read) (const skip)))
+  :group 'th-tts)
+
 (defcustom th-tts-org-date-format "%A, %B %-d, %Y"
   "How dates in Org timestamps are read, as for `format-time-string'.
 Day and month names are in English, as are the words around the date."
@@ -761,6 +782,200 @@ Sentences end as `th-tts-sentence-end-double-space' says."
               (push entry sentences))))))
     (nreverse sentences)))
 
+;;;;; Blocks
+
+(defvar th-tts-segment-functions '(th-tts--org-segments)
+  "Functions that find the parts of a text not to be read as sentences.
+Each is called with the bounds BEG and END of the text to read, in its
+buffer, until one returns non-nil: a list of segments, in order and not
+overlapping.  Text between them is split into sentences.  A segment is
+one of:
+- (BEG END say TEXT): say TEXT instead, as one chunk.
+- (BEG END lines): make each line a chunk.
+- (BEG END rows): the same for an Org table, reading only the cells.
+- (BEG END text): split into sentences, separately from the text around it.
+- (BEG END skip): leave it out.")
+
+(declare-function org-element-at-point "org-element" (&optional epom cached-only))
+(declare-function org-element-lineage "org-element-ast" (datum &optional types with-self))
+(declare-function org-element-map "org-element"
+                  (data types fun &optional info first-match no-recursion
+                        with-affiliated no-undefer))
+(declare-function org-element-parse-buffer "org-element"
+                  (&optional granularity visible-only keep-deferred))
+(declare-function org-element-property "org-element-ast"
+                  (property node &optional dflt force-undefer))
+(declare-function org-element-type "org-element-ast" (node &optional anonymous))
+
+(defun th-tts--org-block-bounds (element)
+  "Return (BEG . END) of the Org ELEMENT.
+Without affiliated keywords such as #+CAPTION:, indentation before it and
+blank lines after it."
+  (save-excursion
+    (goto-char (org-element-property :end element))
+    (skip-chars-backward " \t\n\r")
+    (let ((end (point)))
+      (goto-char (org-element-property :post-affiliated element))
+      (skip-chars-forward " \t" end)
+      (cons (point) end))))
+
+(defun th-tts--org-outermost-block (pos)
+  "Return the bounds of the outermost block of `th-tts-org-blocks' at POS.
+Nil if there is none."
+  (when-let* ((element (seq-find (lambda (element)
+                                   (assq (org-element-type element) th-tts-org-blocks))
+                                 ;; from the outermost
+                                 (reverse (org-element-lineage
+                                           (save-excursion
+                                             (goto-char pos)
+                                             (org-element-at-point))
+                                           nil t))))
+              (bounds (th-tts--org-block-bounds element))
+              ((<= (car bounds) pos (cdr bounds))))
+    bounds))
+
+(defun th-tts--org-announcement (element beg end)
+  "Return what to say for the Org ELEMENT from BEG to END."
+  (let* ((type (org-element-type element))
+         (lines (count-lines beg end))
+         (inner (th-tts--count-noun (max 0 (- lines 2)) "line")))
+    (pcase type
+      ('src-block (concat "Code block, "
+                          (when-let* ((language (org-element-property :language element)))
+                            (concat language ", "))
+                          inner "."))
+      ('example-block (format "Example block, %s." inner))
+      ('export-block (format "Export block, %s." inner))
+      ('fixed-width (format "Example, %s." (th-tts--count-noun lines "line")))
+      ('table (format "Table, %s."
+                      (th-tts--count-noun
+                       ;; not the lines between rows
+                       (how-many (rx bol (* blank) "|" (not (any "-"))) beg end)
+                       "row")))
+      (_ (format "%s." (capitalize (string-replace "-" " " (symbol-name type))))))))
+
+(defun th-tts--org-element-segments (element action)
+  "Return the segments for the Org ELEMENT, read as ACTION says.
+ACTION is a value of `th-tts-org-blocks'."
+  (pcase-let* ((`(,beg . ,end) (th-tts--org-block-bounds element))
+               (type (org-element-type element))
+               (inner-beg (save-excursion (goto-char beg) (forward-line 1) (point)))
+               (inner-end (save-excursion (goto-char end) (line-beginning-position))))
+    (pcase type
+      ((guard (eq action 'skip)) `((,beg ,end skip)))
+      ;; Blocks of ordinary text: replace only the delimiters, as there may
+      ;; be other blocks inside
+      ((or 'quote-block 'verse-block 'center-block 'special-block 'dynamic-block)
+       (let ((name (pcase type
+                     ('quote-block "quote")
+                     ('verse-block "verse")
+                     ('center-block "centered text")
+                     ('special-block (org-element-property :type element))
+                     ('dynamic-block (org-element-property :block-name element)))))
+         `(,(if (eq action 'announce)
+                `(,beg ,inner-beg say ,(concat (upcase-initials name) "."))
+              `(,beg ,inner-beg skip))
+           ,@(when (and (eq type 'verse-block) (< inner-beg inner-end))
+               `((,inner-beg ,inner-end lines)))
+           ,(if (eq action 'announce)
+                `(,inner-end ,end say ,(if (eq type 'quote-block) "Unquote."
+                                         (format "End of %s." name)))
+              `(,inner-end ,end skip)))))
+      ((guard (eq action 'announce))
+       `((,beg ,end say ,(th-tts--org-announcement element beg end))))
+      ('table `((,beg ,end rows)))
+      ((or 'fixed-width 'comment) `((,beg ,end text)))
+      ;; code: the contents, without the delimiters
+      (_ `((,beg ,inner-beg skip)
+           ,@(when (< inner-beg inner-end) `((,inner-beg ,inner-end text)))
+           (,inner-end ,end skip))))))
+
+(defun th-tts--org-segments (beg end)
+  "Return the segments for the Org blocks between BEG and END.
+See `th-tts-segment-functions' and `th-tts-org-blocks'."
+  (when (and (derived-mode-p 'org-mode) th-tts-org-blocks (< beg end))
+    (let* (;; Parse whole blocks: from within one, its contents could be
+           ;; taken for something else, such as a shell comment for an Org one
+           (parse-beg (min beg (or (car (th-tts--org-outermost-block beg)) beg)))
+           (parse-end (max end (or (cdr (th-tts--org-outermost-block (1- end))) end)))
+           segments)
+      (save-restriction
+        (narrow-to-region parse-beg parse-end)
+        (org-element-map (org-element-parse-buffer 'element) (mapcar #'car th-tts-org-blocks)
+          (lambda (element)
+            (pcase-let ((`(,block-beg . ,block-end) (th-tts--org-block-bounds element))
+                        (action (alist-get (org-element-type element) th-tts-org-blocks)))
+              (when (and (< block-beg end) (> block-end beg))
+                (if (and (or (< block-beg beg) (> block-end end)
+                             (and (= block-beg beg) (= block-end end)))
+                         (memq (org-element-type element)
+                               '(src-block example-block fixed-width export-block
+                                  table comment comment-block)))
+                    ;; asked for a part of it, or for just this
+                    (push (list block-beg block-end 'text) segments)
+                  (dolist (segment (th-tts--org-element-segments element action))
+                    (push segment segments))))))))
+      (let ((done beg))
+        (cl-loop for (seg-beg seg-end . rest) in (sort segments :key #'car)
+                 for from = (max seg-beg beg)
+                 for to = (min seg-end end)
+                 ;; within one already handled, such as a quote that is skipped
+                 when (and (< from to) (>= from done))
+                 collect (progn (setq done to) `(,from ,to ,@rest)))))))
+
+(defun th-tts--line-entries (beg end &optional rows)
+  "Return an entry for each line between BEG and END that is not blank.
+See `th-tts--chunk-entry'.  With ROWS non-nil the lines are those of an
+Org table, of which only the cells are read."
+  (when font-lock-mode
+    (font-lock-ensure beg end))
+  (save-excursion
+    (goto-char beg)
+    (cl-loop while (< (point) end)
+             for line-beg = (point)
+             for line-end = (min end (line-end-position))
+             for entry = (unless (and rows (looking-at-p (rx (* blank) "|-")))
+                           (th-tts--chunk-entry line-beg line-end))
+             when entry
+             collect (if rows
+                         (cons (string-join (split-string (car entry) "|" t (rx (* blank)))
+                                            ", ")
+                               (cdr entry))
+                       entry)
+             do (forward-line 1))))
+
+(defun th-tts--split-text (beg end)
+  "Return the entries for everything to read between BEG and END.
+See `th-tts--chunk-entry'.  These are sentences, except in the segments
+that `th-tts-segment-functions' find."
+  (save-excursion
+    (goto-char beg)
+    (skip-chars-forward " \t\n\r" end)
+    (setq beg (point))
+    (goto-char end)
+    (skip-chars-backward " \t\n\r" beg)
+    (setq end (point)))
+  (let ((pos beg)
+        entries)
+    (pcase-dolist (`(,seg-beg ,seg-end ,kind ,text)
+                   (run-hook-with-args-until-success 'th-tts-segment-functions beg end))
+      (when (< pos seg-beg)
+        (push (th-tts--split-into-sentences pos seg-beg) entries))
+      (push (pcase kind
+              ('say (list (list text seg-beg
+                                ;; not the line break, for highlighting
+                                (save-excursion (goto-char seg-end)
+                                                (skip-chars-backward " \t\n\r" seg-beg)
+                                                (point)))))
+              ('lines (th-tts--line-entries seg-beg seg-end))
+              ('rows (th-tts--line-entries seg-beg seg-end t))
+              ('text (th-tts--split-into-sentences seg-beg seg-end)))
+            entries)
+      (setq pos seg-end))
+    (when (< pos end)
+      (push (th-tts--split-into-sentences pos end) entries))
+    (apply #'append (nreverse entries))))
+
 (defconst th-tts--first-chunk-min-length 20
   "Shortest first piece `th-tts--split-first-chunk' splits off, in characters.
 A shorter one would end before the rest of the sentence is synthesized,
@@ -1282,7 +1497,7 @@ active region is ignored."
   "Start a session reading the current buffer from BEG to END.
 Stops the current session first."
   (let ((sentences (th-tts--split-first-chunk
-                    (th-tts--split-into-sentences beg end))))
+                    (th-tts--split-text beg end))))
     (unless sentences
       (user-error "TTS: No text to speak"))
     (th-tts-stop)

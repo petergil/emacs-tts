@@ -65,6 +65,11 @@ are read as dates (see =th-tts-org-date-format=), and ranges and clock lines as
 each sentence with its text properties, including the faces from syntax
 highlighting, and its position in the buffer in =th-tts-source-bounds=.
 
+Code blocks and tables in Org buffers are announced instead of read, as in "Code
+block, python, 3 lines", and comments are skipped. Quotes are read between "quote"
+and "unquote", and verse line by line. Change this with =th-tts-org-blocks=. To
+hear what is in a code block, read a region or paragraph in it.
+
 To fix a word the voice gets wrong, or to expand an abbreviation, add it to
 =th-tts-pronunciations=:
 

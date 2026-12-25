@@ -493,6 +493,111 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
   "A chunk of which nothing is left is dropped."
   (should-not (th-tts-test--org-chunks ":PROPERTIES:\n:END:\n")))
 
+;;;; Org blocks
+
+(defun th-tts-test--org-texts (text &optional from to)
+  "Chunk texts of TEXT in an Org buffer, from FROM to TO, strings in it.
+FROM is where the first match starts, TO where the next one after ends."
+  (with-temp-buffer
+    (insert text)
+    (org-mode)
+    (setq-local font-lock-mode t)
+    (goto-char (point-min))
+    (let* ((beg (if from (progn (search-forward from) (match-beginning 0)) (point-min)))
+           (end (if to (progn (goto-char beg) (search-forward to)) (point-max)))
+           (th-tts-sentence-end-double-space nil)
+           (entries (th-tts--split-text beg end)))
+      ;; in order, not overlapping, and within the text asked for
+      (let ((pos beg))
+        (pcase-dolist (`(,_ ,entry-beg ,entry-end) entries)
+          (should (<= pos entry-beg entry-end end))
+          (setq pos entry-end)))
+      (mapcar #'car entries))))
+
+(ert-deftest th-tts-test-org-blocks ()
+  (pcase-dolist
+      (`(,text . ,chunks)
+       '(("One. Two\n#+begin_src emacs-lisp\n(message \"hi. there\")\n# no comment\n#+end_src\nThree."
+          "One." "Two" "Code block, emacs-lisp, 2 lines." "Three.")
+         ("A.\n#+begin_src\nx\n#+end_src" "A." "Code block, 1 line.")
+         ("A.\n#+begin_example\n#+end_example" "A." "Example block, 0 lines.")
+         ("A.\n: x\n: y" "A." "Example, 2 lines.")
+         ("A.\n| h | i |\n|---+---|\n| 1 | 2 |\nB." "A." "Table, 2 rows." "B.")
+         ("A.\n# hidden\nB.\n#+begin_comment\nhidden\n#+end_comment\nC." "A." "B." "C.")
+         ;; a quote, with a block inside
+         ("A.\n#+begin_quote\nTo be. Or not.\n#+begin_src sh\nls\n#+end_src\nThat.\n#+end_quote\nB."
+          "A." "Quote." "To be." "Or not." "Code block, sh, 1 line." "That." "Unquote." "B.")
+         ("A.\n#+begin_verse\nRoses are red. Yes\n  /violets/ are blue\n\nEnd\n#+end_verse\nB."
+          "A." "Roses are red. Yes" "violets are blue" "End" "B.")
+         ("A.\n#+begin_note\nMind this.\n#+end_note\nB." "A." "Mind this." "B.")
+         ;; in a list, with a caption, and case of the keyword
+         ("- item\n  #+BEGIN_SRC c\n  x\n  #+END_SRC\n- more"
+          "- item" "Code block, c, 1 line." "- more")
+         ;; indented, at the start of the text
+         ("  #+begin_src c\n  x\n  #+end_src\nB." "Code block, c, 1 line." "B.")
+         ;; no end: not a block
+         ("A.\n#+begin_quote\nB." "A." "#+begin_quote B.")))
+    (should (equal (cons text (th-tts-test--org-texts text)) (cons text chunks)))))
+
+(ert-deftest th-tts-test-org-blocks-asked-for ()
+  "What is asked for within a block is read, also when it looks like Org."
+  (let ((src "A.\n#+begin_src sh\nls. x\n# note\ncd\n#+end_src\nB."))
+    (should (equal (th-tts-test--org-texts src "ls" "cd") '("ls." "x" "# note cd")))
+    (should (equal (th-tts-test--org-texts src "# note" "note") '("# note")))
+    (should (equal (th-tts-test--org-texts src "A." "# note")
+                   '("A." "#+begin_src sh ls." "x" "# note")))
+    (should (equal (th-tts-test--org-texts src "# note" "B.")
+                   '("# note cd #+end_src" "B."))))
+  (should (equal (th-tts-test--org-texts "A.\n# note\nB." "# note" "note") '("# note")))
+  ;; within a quote and a verse
+  (should (equal (th-tts-test--org-texts "#+begin_quote\nTo be. Or not.\n#+end_quote"
+                                         "Or" "not.")
+                 '("Or not.")))
+  (should (equal (th-tts-test--org-texts "#+begin_verse\none\ntwo\nsix\n#+end_verse" "two" "six")
+                 '("two" "six"))))
+
+(ert-deftest th-tts-test-org-blocks-option ()
+  (let ((text "A.\n#+begin_quote\nQ.\n# c\n#+end_quote\n| a | b |\n|---+---|\n| 1 | 2 |\n#+begin_src c\nx;\n#+end_src\nB."))
+    (let ((th-tts-org-blocks '((quote-block . skip) (table . skip) (src-block . skip)
+                               (comment . announce))))
+      (should (equal (th-tts-test--org-texts text) '("A." "B."))))
+    (let ((th-tts-org-blocks '((quote-block . read) (table . read) (src-block . read)
+                               (comment . skip))))
+      (should (equal (th-tts-test--org-texts text)
+                     '("A." "Q." "a, b" "1, 2" "x;" "B."))))
+    (let ((th-tts-org-blocks '((verse-block . announce) (special-block . announce))))
+      (should (equal (th-tts-test--org-texts
+                      "#+begin_verse\na\n#+end_verse\n#+begin_note\nb\n#+end_note")
+                     '("Verse." "a" "End of verse." "Note." "b" "End of note."))))
+    (let (th-tts-org-blocks)
+      (should (equal (th-tts-test--org-texts "A.\n# c") '("A." "# c"))))))
+
+(ert-deftest th-tts-test-org-blocks-session ()
+  "Reading a buffer uses them, and an announcement covers its block."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+          (th-tts-sentence-end-double-space nil))
+      (ert-with-test-buffer (:name "src")
+        (insert "One.\n#+begin_src c\nx;\n#+end_src\nTwo.")
+        (org-mode)
+        (th-tts-read)
+        (should (equal (mapcar #'th-tts--chunk-text
+                               (th-tts--session-chunks th-tts--current-session))
+                       '("One." "Code block, c, 1 line." "Two.")))
+        (let ((chunk (th-tts--session-chunk 1)))
+          (should (equal (buffer-substring-no-properties (th-tts--chunk-beg chunk)
+                                                         (th-tts--chunk-end chunk))
+                         "#+begin_src c\nx;\n#+end_src")))
+        (th-tts-stop)))))
+
+(ert-deftest th-tts-test-split-text-other-modes ()
+  "Without blocks it is the same as splitting into sentences."
+  (with-temp-buffer
+    (insert "One.\n# Two.\n\n| Three.  ")
+    (let ((th-tts-sentence-end-double-space nil))
+      (should (equal (th-tts--split-text (point-min) (point-max))
+                     (th-tts--split-into-sentences (point-min) (point-max)))))))
+
 ;;;; Splitting a long first chunk
 
 (defun th-tts-test--first-split (text &optional max)
