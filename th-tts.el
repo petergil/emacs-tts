@@ -154,6 +154,16 @@ Intonation does not carry across the split, which may be audible."
                  (const :tag "Never split" nil))
   :group 'th-tts)
 
+(defcustom th-tts-prefetch-count 5
+  "How many sentences to synthesize ahead of the one being played, or nil.
+Nil means all of them, as fast as the server allows, also if you stop
+long before the end.  A change of voice, speed or backend is heard once
+the sentences already synthesized have been played.  Too low a number can
+cause pauses, after short sentences or with a slow server."
+  :type '(choice (natnum :tag "Sentences")
+                 (const :tag "All" nil))
+  :group 'th-tts)
+
 (defcustom th-tts-sentence-end-double-space 'buffer
   "Whether a sentence ends only at a period followed by two spaces.
 This decides where text is split into chunks, and which sentence
@@ -642,15 +652,21 @@ came from, which must be current."
 ;;;; Processing
 
 (defun th-tts--session-maybe-request-next-chunk ()
-  "Request the next pending chunk in the current session.
-Ensures that no chunk is currently being requested and the session is not
-stopped."
+  "Request the next pending chunk in the current session, if it is time to.
+That is the first one from the current chunk on, at most
+`th-tts-prefetch-count' after it.  Does nothing while a chunk is being
+requested, or if the session is stopped.  To be called whenever a request
+ends or the current chunk changes."
   (when (th-tts--current-session-active-p)
-    (cl-loop for chunk across (th-tts--session-chunks th-tts--current-session)
-             for status = (th-tts--chunk-status chunk)
-             until (eq status 'requesting)
-             if (eq status 'pending)
-             return (th-tts--chunk-generate-audio chunk))))
+    (let* ((chunks (th-tts--session-chunks th-tts--current-session))
+           (current (th-tts--session-current-chunk-index th-tts--current-session))
+           (end (if th-tts-prefetch-count
+                    (min (length chunks) (+ current th-tts-prefetch-count 1))
+                  (length chunks))))
+      (unless (cl-find 'requesting chunks :key #'th-tts--chunk-status)
+        (when-let* ((chunk (cl-find 'pending chunks :key #'th-tts--chunk-status
+                                    :start current :end end)))
+          (th-tts--chunk-generate-audio chunk))))))
 
 (defun th-tts--session-process-next-chunk ()
   "Advance the TTS session by requesting the next pending chunk if possible."
@@ -690,12 +706,11 @@ before killing it, so what was cancelled is not taken for a failure."
     ;; session's buffer, when that chunk is requested.  Requests run from
     ;; process sentinels, where the current buffer is arbitrary, hence the
     ;; explicit buffer.  Changing the backend, voice or speed mid-session
-    ;; therefore affects only chunks not yet requested.  Since chunks are
-    ;; prefetched one after another as fast as the backend allows, well
-    ;; ahead of playback, a change may apply much later than expected, or
-    ;; not at all; chunks already generated keep their old audio, also
-    ;; when replayed with `th-tts-prev'.  Capturing everything once in the
-    ;; session at `th-tts-read' would make sessions consistent instead.
+    ;; therefore affects only chunks not yet requested: it is heard after
+    ;; the up to `th-tts-prefetch-count' chunks already prefetched, and
+    ;; chunks already generated keep their old audio, also when replayed
+    ;; with `th-tts-prev'.  Capturing everything once in the session at
+    ;; `th-tts-read' would make sessions consistent instead.
     (with-current-buffer (if (buffer-live-p buffer) buffer (current-buffer))
       (setq backend (th-tts--backend)
             settings (th-tts--resolve-settings backend)))
@@ -795,7 +810,9 @@ playing, in which case the session pauses."
             (th-tts--session-status th-tts--current-session) 'playing)
       (let ((chunk (th-tts--session-chunk target)))
         (when (eq (th-tts--chunk-status chunk) 'ready)
-          (th-tts--chunk-play chunk))))
+          (th-tts--chunk-play chunk)))
+      ;; The chunks to prefetch have moved along
+      (th-tts--session-maybe-request-next-chunk))
     (th-tts--update-header-line)))
 
 ;;;; th-tts-mode

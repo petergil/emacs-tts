@@ -38,8 +38,8 @@ Call =th-tts-read= to read the region, the whole buffer, or a string argument,
 sentence at point, and =th-tts-stop= to stop. Change the voice and speed with =th-tts-set-voice=
 and =th-tts-set-speed=; with a prefix argument the setting is buffer-local.
 Voice and speed are read from the buffer being read for every sentence, so a
-change during a session applies to sentences not yet synthesized. Logs and
-process output go to the =*th-tts-log*= buffer. If =th-tts-enable-automode= is
+change during a session applies to sentences not yet synthesized, a few sentences
+ahead. Logs and process output go to the =*th-tts-log*= buffer. If =th-tts-enable-automode= is
 non-nil (the default), =th-tts-mode= is enabled when playback starts, showing a
 header line with progress and backend, voice and speed controls. The playback
 buttons show symbols (▮◀ ▶ ▮▮ ▶▮ ■), set by =th-tts-header-labels=; hover over
@@ -52,8 +52,8 @@ spaces after it. Set it to =nil= for single-spaced text, or that text is read a
 paragraph at a time. Abbreviations such as "Dr." or "t.ex." do not end a
 sentence; extend =th-tts-abbreviations= with the ones you need.
 
-Playback starts once the first sentence has been synthesized, and the rest are
-synthesized while it plays. A long first sentence is split at a comma or similar
+Playback starts once the first sentence has been synthesized, and the next few
+(=th-tts-prefetch-count=) are synthesized while it plays. A long first sentence is split at a comma or similar
 so that playback starts sooner; see =th-tts-first-chunk-max-length=.
 
 In Org buffers the markup is made easier to listen to: =#+TITLE: x= is read as

@@ -1147,6 +1147,68 @@ MAX defaults to 40; `none' stands for nil."
                  (lambda () (eq (th-tts--session-status th-tts--current-session) 'paused)) 5))
         (should (eq (th-tts--chunk-status (th-tts--session-chunk 2)) 'ready))))))
 
+;;;; Prefetching
+
+(defmacro th-tts-test--with-long-session (count &rest body)
+  "Run BODY while reading eight sentences with `th-tts-prefetch-count' COUNT.
+Playback of each lasts until something else stops it."
+  (declare (indent 1))
+  `(th-tts-test--with-session-env
+     (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+           (th-tts-test--play-command '("sleep" "30"))
+           (th-tts-prefetch-count ,count))
+       (ert-with-test-buffer (:name "src")
+         (insert (mapconcat (lambda (i) (format "Sentence %d." i)) (number-sequence 0 7) "  "))
+         (th-tts-read)
+         ,@body))))
+
+(defun th-tts-test--settled-statuses ()
+  "Wait until nothing is being requested and return the chunk statuses.
+As a string of their first letters."
+  (th-tts-test--wait
+   (lambda () (and (not (memq 'requesting (th-tts-test--statuses)))
+                   (memq 'playing (th-tts-test--statuses))))
+   5)
+  (mapconcat (lambda (status) (substring (symbol-name status) 0 2))
+             (th-tts-test--statuses) " "))
+
+(ert-deftest th-tts-test-prefetch-limit ()
+  "Only so many chunks are requested ahead, and more as playback moves on."
+  (th-tts-test--with-long-session 2
+    (should (equal (th-tts-test--settled-statuses) "pl re re pe pe pe pe pe"))
+    (th-tts-next)
+    (should (equal (th-tts-test--settled-statuses) "re pl re re pe pe pe pe"))
+    ;; going back needs nothing new
+    (th-tts-prev)
+    (should (equal (th-tts-test--settled-statuses) "pl re re re pe pe pe pe"))))
+
+(ert-deftest th-tts-test-prefetch-after-jump ()
+  "What was jumped over is not requested, until going back to it."
+  (th-tts-test--with-long-session 1
+    (th-tts-test--settled-statuses)
+    (th-tts--play-chunk-at 5)
+    (should (equal (th-tts-test--settled-statuses) "re re pe pe pe pl re pe"))
+    (th-tts-prev)
+    (should (equal (th-tts-test--settled-statuses) "re re pe pe pl re re pe"))))
+
+(ert-deftest th-tts-test-prefetch-none-and-all ()
+  (th-tts-test--with-long-session 0
+    (should (equal (th-tts-test--settled-statuses) "pl pe pe pe pe pe pe pe"))
+    (th-tts-next)
+    (should (equal (th-tts-test--settled-statuses) "re pl pe pe pe pe pe pe")))
+  (th-tts-test--with-long-session nil
+    (should (equal (th-tts-test--settled-statuses) "pl re re re re re re re"))))
+
+(ert-deftest th-tts-test-prefetch-limit-plays-to-the-end ()
+  "By itself, a session longer than the limit plays all of its chunks."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+          (th-tts-prefetch-count 1))
+      (ert-with-test-buffer (:name "src")
+        (insert "One.  Two.  Three.  Four.  Five.")
+        (should (th-tts-test--run-session (current-buffer)))
+        (should (equal (th-tts-test--statuses) '(ready ready ready ready ready)))))))
+
 ;;;; Header line escaping
 
 (ert-deftest th-tts-test-header-percent ()
