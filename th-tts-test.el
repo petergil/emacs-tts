@@ -1000,7 +1000,7 @@ In two paragraphs, with point where the \"|\" in AT is."
           (should-not (th-tts--own-temp-directory-p "/"))
           (should-not (th-tts--own-temp-directory-p nil))
           ;; a session pointing elsewhere: refused, logged, left alone
-          (let ((s (th-tts--session-create '(("x" 1 2)) (current-buffer))))
+          (let ((s (th-tts--session-create (vector) (current-buffer))))
             (setf (th-tts--session-dir s) nested)
             (th-tts--session-delete-files s)
             (should (file-directory-p nested))

@@ -385,18 +385,10 @@ Used for highlighting and autoscroll.")
   (file nil :documentation "path to the generated audio file")
   (proc nil :documentation "Process generating the audio (status requesting) or
 playing it (status playing).")
-  (overlay nil :documentation "Overlay for highlighting the sentence.")
-  (error nil :documentation "Error string if status is error."))
+  (overlay nil :documentation "Overlay for highlighting the sentence."))
 
 (cl-defstruct (th-tts--session
-               (:constructor th-tts--session-create
-                             (sentences
-                              buffer
-                              &aux (chunks (cl-loop for sentence in sentences
-                                                    for index from 0
-                                                    collect (apply #'th-tts--chunk-create index sentence)
-                                                    into lst
-                                                    finally return (vconcat lst))))))
+               (:constructor th-tts--session-create (chunks buffer)))
   "Represents a multi-chunk TTS streaming session."
   (id (format-time-string "%Y%m%d%H%M%S"))
   (current-chunk-index 0 :documentation "Index of currently playing chunk.")
@@ -661,8 +653,7 @@ came from, which must be current."
   "Request the next pending chunk in the current session, if it is time to.
 That is the first one from the current chunk on, at most
 `th-tts-prefetch-count' after it.  Does nothing while a chunk is being
-requested, or if the session is stopped.  To be called whenever a request
-ends or the current chunk changes."
+requested, or if the session is stopped."
   (when (th-tts--current-session-active-p)
     (let* ((chunks (th-tts--session-chunks th-tts--current-session))
            (current (th-tts--session-current-chunk-index th-tts--current-session))
@@ -674,8 +665,9 @@ ends or the current chunk changes."
                                     :start current :end end)))
           (th-tts--chunk-generate-audio chunk))))))
 
-(defun th-tts--session-process-next-chunk ()
-  "Advance the TTS session by requesting the next pending chunk if possible."
+(defun th-tts--session-changed ()
+  "Request the next chunk if it is time to, and update the header line.
+To be called whenever a request ends or the current chunk changes."
   (th-tts--session-maybe-request-next-chunk)
   (th-tts--update-header-line))
 
@@ -694,7 +686,6 @@ before killing it, so what was cancelled is not taken for a failure."
   (when (and (eq session th-tts--current-session)
              (eq proc (th-tts--chunk-proc chunk)))
     (setf (th-tts--chunk-proc chunk) nil
-          (th-tts--chunk-error chunk) err
           (th-tts--chunk-status chunk) (if err 'error 'ready))
     (th-tts--log "th-tts--chunk-finished"
                  (format "%s chunk %d: %s" doing (th-tts--chunk-index chunk) (or err "done")))
@@ -743,7 +734,7 @@ before killing it, so what was cancelled is not taken for a failure."
                             ;; not when paused while waiting for it
                             (eq (th-tts--session-status session) 'playing))
                    (if err (th-tts-next) (th-tts-play)))
-                 (th-tts--session-process-next-chunk))))
+                 (th-tts--session-changed))))
             (th-tts--chunk-proc chunk) proc))))
 
 (defun th-tts--chunk-play (chunk)
@@ -816,10 +807,8 @@ playing, in which case the session pauses."
             (th-tts--session-status th-tts--current-session) 'playing)
       (let ((chunk (th-tts--session-chunk target)))
         (when (eq (th-tts--chunk-status chunk) 'ready)
-          (th-tts--chunk-play chunk)))
-      ;; The chunks to prefetch have moved along
-      (th-tts--session-maybe-request-next-chunk))
-    (th-tts--update-header-line)))
+          (th-tts--chunk-play chunk))))
+    (th-tts--session-changed)))
 
 ;;;; th-tts-mode
 
@@ -910,62 +899,54 @@ LABEL is escaped, since header-line strings are %-constructs."
         (th-tts--ui-button (format "[%s %s]" (th-tts--header-label 'speed) th-tts-speed)
                            #'th-tts-set-speed "Speed (click to change)"))))))
 
+(defun th-tts--ui-read-buttons ()
+  "Return the buttons that start reading, for the header line."
+  (let ((region (use-region-p)))
+    (concat (buttonize (if region "[Read Region]" "[Read Buffer]")
+                       (lambda (_) (th-tts-read))
+                       nil (if region "Read the region" "Read the whole buffer"))
+            " "
+            (buttonize "[Read Paragraph]"
+                       (lambda (_) (th-tts-read-paragraph))
+                       nil "Read the paragraph at point"))))
+
+(defun th-tts--ui-playback ()
+  "Return the playback buttons and progress of the session for the header line.
+The progress is the chunk being played, the one being requested if any,
+and how many there are."
+  (let* ((chunks (th-tts--session-chunks th-tts--current-session))
+         (total (length chunks))
+         (current (1+ (th-tts--session-current-chunk-index th-tts--current-session)))
+         (requesting (cl-position 'requesting chunks :key #'th-tts--chunk-status)))
+    (concat (th-tts--playback-button 'prev (> current 1) #'th-tts-prev
+                                     "Previous sentence" "No previous sentence")
+            " "
+            (if (eq (th-tts--session-status th-tts--current-session) 'playing)
+                (th-tts--playback-button 'pause t #'th-tts-pause "Pause")
+              (th-tts--playback-button 'play t #'th-tts-play "Play"))
+            " "
+            (th-tts--playback-button 'next (< current total) #'th-tts-next
+                                     "Next sentence" "No next sentence")
+            "  "
+            (th-tts--playback-button 'stop t #'th-tts-stop
+                                     "Stop playback and prefetching")
+            (format " | %d" current)
+            (when requesting (format " / %d" (1+ requesting)))
+            (format " / %d" total))))
+
 (defun th-tts--header-line-format ()
   "Return the list for the TTS header-line with left and right aligned parts."
-  (let* ((playing nil)
-         (requesting nil)
-         (total 0)
-         (status 'stopped))
-    (when th-tts--current-session
-      (let ((chunks (th-tts--session-chunks th-tts--current-session)))
-        (setq total (length chunks)
-              playing (1+ (th-tts--session-current-chunk-index th-tts--current-session))
-              status (th-tts--session-status th-tts--current-session)
-              requesting (cl-loop for chunk across chunks
-                                  for position from 1
-                                  if (eq 'requesting (th-tts--chunk-status chunk))
-                                  return position))))
-    (let ((left-part (concat
-                      (propertize " /TTS/ " 'face 'bold)
-                      (buttonize (format "[Read %s]" (if (use-region-p) "Region" "Buffer"))
-                                 (lambda (_) (th-tts-read))
-                                 nil (if (use-region-p) "Read the region"
-                                       "Read the whole buffer"))
-                      " "
-                      (buttonize "[Read Paragraph]"
-                                 (lambda (_) (th-tts-read-paragraph))
-                                 nil "Read the paragraph at point")
-                      (when (and (not (eq status 'stopped))
-                                 (> total 0))
-                        (concat " | "
-                                (th-tts--playback-button
-                                 'prev (> playing 1) #'th-tts-prev
-                                 "Previous sentence" "No previous sentence")
-                                " "
-                                (if (eq status 'playing)
-                                    (th-tts--playback-button
-                                     'pause t #'th-tts-pause "Pause")
-                                  (th-tts--playback-button
-                                   'play t #'th-tts-play "Play"))
-                                " "
-                                (th-tts--playback-button
-                                 'next (< playing total) #'th-tts-next
-                                 "Next sentence" "No next sentence")
-                                "  "
-                                (th-tts--playback-button
-                                 'stop t #'th-tts-stop
-                                 "Stop playback and prefetching")
-                                (format " | %s" playing)
-                                (when requesting (format " / %s" requesting))
-                                (format " / %d" total)))))
-          (right-part (concat (th-tts--ui-controls) " ")))
-      (list left-part
-            (propertize " " 'display
-                        `(space :align-to
-                                ;; its width on screen, where %% shows as %
-                                (- right ,(string-width
-                                           (string-replace "%%" "%" right-part)))))
-            right-part))))
+  (let ((left (concat (propertize " /TTS/ " 'face 'bold)
+                      (th-tts--ui-read-buttons)
+                      (when (th-tts--current-session-active-p)
+                        (concat " | " (th-tts--ui-playback)))))
+        (right (concat (th-tts--ui-controls) " ")))
+    (list left
+          (propertize " " 'display
+                      `(space :align-to
+                              ;; its width on screen, where %% shows as %
+                              (- right ,(string-width (string-replace "%%" "%" right)))))
+          right)))
 
 (defun th-tts--update-header-line ()
   "Update the header-line in all buffers where `th-tts-mode' is active."
@@ -975,6 +956,15 @@ LABEL is escaped, since header-line strings are %-constructs."
         (setq header-line-format (th-tts--header-line-format))))))
 
 ;;;; Interactive functions
+
+(defun th-tts--change-setting (variable value local name)
+  "Set VARIABLE to VALUE, in the current buffer only if LOCAL.
+Say so, with NAME describing the new setting, and update the header line."
+  (cond (local (set (make-local-variable variable) value))
+        ((custom-variable-p variable) (customize-set-variable variable value))
+        (t (set-default variable value)))
+  (message "%s TTS %s" (if local "Buffer-local" "Global") name)
+  (th-tts--update-header-line))
 
 ;;;###autoload
 (defun th-tts-select-backend (name &optional arg)
@@ -990,12 +980,10 @@ same scope, since voices rarely carry over between backends."
                               :key #'th-tts-backend-name :test #'string=)
                      (user-error "TTS: no backend called %S" name))))
     (if arg
-        (progn (setq-local th-tts-current-backend backend)
-               (kill-local-variable 'th-tts-voice))
-      (setq-default th-tts-current-backend backend)
+        (kill-local-variable 'th-tts-voice)
       (customize-set-variable 'th-tts-voice nil))
-    (message "%s TTS backend set to %s" (if arg "Buffer-local" "Global") name)
-    (th-tts--update-header-line)))
+    (th-tts--change-setting 'th-tts-current-backend backend arg
+                            (format "backend set to %s" name))))
 
 (defun th-tts-set-voice (arg)
   "Set the TTS voice for the backend in use.  With prefix ARG, buffer-locally.
@@ -1021,24 +1009,15 @@ text, and empty input selects the backend's default voice."
                                               (capitalize scope))
                                       current)))
               (unless (string-blank-p input) input)))))
-    (if arg
-        (setq-local th-tts-voice voice)
-      (customize-set-variable 'th-tts-voice voice))
-    (message "%s TTS voice set to %s" (capitalize scope) (or voice "the backend default"))
-    (th-tts--update-header-line)))
+    (th-tts--change-setting 'th-tts-voice voice arg
+                            (format "voice set to %s" (or voice "the backend default")))))
 
 (defun th-tts-set-speed (arg)
   "Set the TTS speed.  With prefix ARG, make it buffer-local."
   (interactive "P")
   (let ((speed (read-number (format "Set %s speed: " (if arg "buffer-local" "global"))
                             th-tts-speed)))
-    (if arg
-        (progn
-          (setq-local th-tts-speed speed)
-          (message "Buffer-local TTS speed set to %s" speed))
-      (customize-set-variable 'th-tts-speed speed)
-      (message "Global TTS speed set to %s" speed))
-    (th-tts--update-header-line)))
+    (th-tts--change-setting 'th-tts-speed speed arg (format "speed set to %s" speed))))
 
 ;;;###autoload
 (defun th-tts-start-server ()
@@ -1150,18 +1129,19 @@ Stops the current session first."
     (th-tts-stop)
     (setq th-tts--current-session
           (th-tts--session-create
-           ;; Markers, so highlighting follows edits made while reading.
-           ;; Text inserted at either edge stays outside the sentence.
-           (mapcar (pcase-lambda (`(,text ,beg ,end))
-                     (list text (copy-marker beg t) (copy-marker end)))
-                   sentences)
+           (cl-loop for (text beg end) in sentences
+                    for index from 0
+                    ;; Markers, so highlighting follows edits made while
+                    ;; reading.  Text inserted at either edge stays outside.
+                    vconcat (vector (th-tts--chunk-create index text (copy-marker beg t)
+                                                          (copy-marker end))))
            (current-buffer)))
     (message "TTS: Session %s started with %d chunk(s)."
              (th-tts--session-id th-tts--current-session)
              (length (th-tts--session-chunks th-tts--current-session)))
-    (th-tts--session-maybe-request-next-chunk)
-    (cond (th-tts-mode (th-tts--update-header-line))
-          (th-tts-enable-automode (th-tts-mode 1)))))
+    (th-tts--session-changed)
+    (when (and th-tts-enable-automode (not th-tts-mode))
+      (th-tts-mode 1))))
 
 (defun th-tts-stop ()
   "Stop the current TTS session if one is active, and delete its audio files.

@@ -204,54 +204,58 @@ Only where Org fontified them as dates, and not in code."
           (setq start end)))))
   text)
 
-(defun th-tts--org-line (line)
-  "Return LINE of an Org buffer as it should be read, or nil to skip it.
-What kind of line it is comes from the faces Org gave it."
-  (let ((pos (string-match "[^ \t]" line))
-        (case-fold-search t)
-        structural)
-    (cond
-     ((null pos) line)
-     ;; :PROPERTIES:, :END: and other drawer delimiters
-     ((th-tts--face-at-p pos line 'org-drawer) nil)
-     (t
-      (cond
-       ;; #+TITLE: text, and :PROPERTY: value
-       ((or (and (th-tts--face-at-p pos line 'org-document-info-keyword 'org-meta-line)
+(defun th-tts--org-keyword-line (line pos)
+  "Return LINE, a #+KEYWORD: or :PROPERTY: with its value, as \"NAME: value\".
+Return nil if it is neither.  POS is where its text starts."
+  (when (or (and (th-tts--face-at-p pos line 'org-document-info-keyword 'org-meta-line)
                  (string-match (rx bos (* blank) "#+" (group (+ (not (any " \t:")))) ":")
                                line))
             (and (th-tts--face-at-p pos line 'org-special-keyword)
                  (string-match (rx bos (* blank) ":" (group (+ (not (any " \t:")))) (? "+") ":")
                                line)))
-        (setq structural t
-              line (let ((name (match-string 1 line))
-                         (value (substring line (match-end 0))))
-                     ;; the one property that is known to hold a duration
-                     (when (and (string-equal-ignore-case name org-effort-property)
-                                (org-duration-p (string-trim value)))
-                       (setq value (concat " " (th-tts--spoken-duration
-                                                (org-duration-to-minutes
-                                                 (string-trim value))))))
-                     (concat (string-replace "_" " " name) ":" value))))
-       ;; SCHEDULED: and the like
-       ((th-tts--face-at-p pos line 'org-special-keyword)
-        (setq structural t))
-       ;; * Heading
-       ((string-match (rx bos (+ "*") (+ blank)) line)
-        (setq structural t
-              line (substring line (match-end 0)))))
-      ;; :tag1:tag2: at the end, of a heading or #+FILETAGS:
-      (when (and structural
-                 (string-match (rx (+ blank) ":" (group (+ (any alnum "_@#%:"))) ":"
-                                   (* blank) eos)
-                               line))
-        (setq line (concat (substring line 0 (match-beginning 0))
-                           (if (eq ?: (aref line (1- (match-beginning 0)))) " " ", ")
-                           (string-replace ":" ", " (match-string 1 line)))))
-      ;; Lines are joined later: end this one, so that it does not run
-      ;; into the next
-      (if (and structural (string-match-p (rx (not (any ".!?:;, \t")) (* blank) eos) line))
-          (concat (string-trim-right line) ".")
+    (let* ((name (match-string 1 line))
+           (value (substring line (match-end 0)))
+           (duration (string-trim value)))
+      (concat (string-replace "_" " " name) ":"
+              ;; the one property that is known to hold a duration
+              (if (and (string-equal-ignore-case name org-effort-property)
+                       (org-duration-p duration))
+                  (concat " " (th-tts--spoken-duration (org-duration-to-minutes duration)))
+                value)))))
+
+(defun th-tts--org-speak-tags (line)
+  "Return LINE with the :tag1:tag2: at its end, if any, as \"tag1, tag2\"."
+  (if (string-match (rx (+ blank) ":" (group (+ (any alnum "_@#%:"))) ":" (* blank) eos)
+                    line)
+      (let ((before (substring line 0 (match-beginning 0))))
+        (concat before
+                ;; #+FILETAGS: has nothing but a colon before them
+                (if (string-suffix-p ":" before) " " ", ")
+                (string-replace ":" ", " (match-string 1 line))))
+    line))
+
+(defun th-tts--org-line (line)
+  "Return LINE of an Org buffer as it should be read, or nil to skip it.
+What kind of line it is comes from the faces Org gave it."
+  (let ((pos (string-match "[^ \t]" line)))
+    (cond
+     ((null pos) line)
+     ;; :PROPERTIES:, :END: and other drawer delimiters
+     ((th-tts--face-at-p pos line 'org-drawer) nil)
+     (t
+      (if-let* ((structural
+                 (or (th-tts--org-keyword-line line pos)
+                     ;; SCHEDULED: and the like
+                     (and (th-tts--face-at-p pos line 'org-special-keyword) line)
+                     ;; * Heading
+                     (and (string-match (rx bos (+ "*") (+ blank)) line)
+                          (substring line (match-end 0)))))
+                (spoken (th-tts--org-speak-tags structural)))
+          ;; Lines are joined later: end this one, so that it does not run
+          ;; into the next
+          (if (string-match-p (rx (not (any ".!?:;, \t")) (* blank) eos) spoken)
+              (concat (string-trim-right spoken) ".")
+            spoken)
         line)))))
 
 (defun th-tts--preprocess-org-markup (text)
