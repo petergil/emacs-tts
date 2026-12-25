@@ -4,6 +4,7 @@
 
 ;; Run with
 ;;   emacs -Q --batch -L . -l th-tts-test.el -f ert-run-tests-batch-and-exit
+;; or, faster, with scripts/run-tests.sh.
 ;;
 ;; Tests tagged `:integration' talk to live servers and are skipped when the
 ;; server is not reachable: Kokoro-FastAPI on 127.0.0.1:8880 and lemonade on
