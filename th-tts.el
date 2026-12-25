@@ -851,23 +851,27 @@ playing, in which case the session pauses."
       (th-tts--update-header-line))))
 
 (defcustom th-tts-header-labels
-  '((prev . "▮◀") (play . "▶") (pause . "▮▮") (next . "▶▮") (stop . "■"))
-  "Labels of the playback buttons in the `th-tts-mode' header line.
-An alist from action (`prev', `play', `pause', `next', `stop') to the
-string shown; an action left out gets a text label such as \"[Play]\".
+  '((prev . "▮◀") (play . "▶") (pause . "▮▮") (next . "▶▮") (stop . "■")
+    (voice . "♪") (speed . "»"))
+  "Labels of the buttons in the `th-tts-mode' header line.
+An alist from playback action (`prev', `play', `pause', `next', `stop')
+or setting (`voice', `speed') to the string shown, for a setting before
+its value.  One left out gets a text label, \"[Play]\" or \"Voice:\".
 The default glyphs are in common text fonts such as DejaVu; the media
 symbols U+23EE to U+23F9 (⏮ ⏸ ⏹ ⏭) are mostly found only in emoji fonts,
 whose glyphs can make the header line taller.  Hovering over a button
 shows what it does."
   :type '(alist :key-type (choice (const prev) (const play) (const pause)
-                                  (const next) (const stop))
+                                  (const next) (const stop)
+                                  (const voice) (const speed))
                 :value-type string)
   :group 'th-tts)
 
 (defun th-tts--header-label (action)
-  "Return the header-line label for playback ACTION."
+  "Return the header-line label for ACTION, a key of `th-tts-header-labels'."
   (or (alist-get action th-tts-header-labels)
-      (format "[%s]" (capitalize (symbol-name action)))))
+      (format (if (memq action '(voice speed)) "%s:" "[%s]")
+              (capitalize (symbol-name action)))))
 
 (defun th-tts--playback-button (action enabled command help &optional disabled-help)
   "Return the header-line button for playback ACTION, running COMMAND.
@@ -893,18 +897,18 @@ LABEL is escaped, since header-line strings are %-constructs."
   (let ((backend (th-tts--backend t)))
     (concat
      (th-tts--ui-button (format "[%s]" (if backend (th-tts-backend-name backend) "no backend"))
-                        #'th-tts-select-backend "Change TTS backend")
+                        #'th-tts-select-backend "Backend (click to change)")
      (when backend
        (concat
         " "
-        (th-tts--ui-button (format "[Voice: %s]"
+        (th-tts--ui-button (format "[%s %s]" (th-tts--header-label 'voice)
                                    (truncate-string-to-width
                                     (or (th-tts--effective-voice backend) "default")
                                     30 nil nil "…"))
-                           #'th-tts-set-voice "Change TTS voice")
+                           #'th-tts-set-voice "Voice (click to change)")
         " "
-        (th-tts--ui-button (format "[Speed: %s]" th-tts-speed)
-                           #'th-tts-set-speed "Change TTS speed"))))))
+        (th-tts--ui-button (format "[%s %s]" (th-tts--header-label 'speed) th-tts-speed)
+                           #'th-tts-set-speed "Speed (click to change)"))))))
 
 (defun th-tts--header-line-format ()
   "Return the list for the TTS header-line with left and right aligned parts."

@@ -46,8 +46,8 @@ change during a session applies to sentences not yet synthesized, a few sentence
 ahead. Logs and process output go to the =*th-tts-log*= buffer. If =th-tts-enable-automode= is
 non-nil (the default), =th-tts-mode= is enabled when playback starts, showing a
 header line with progress and backend, voice and speed controls. The playback
-buttons show symbols (▮◀ ▶ ▮▮ ▶▮ ■), set by =th-tts-header-labels=; hover over
-one to see what it does.
+buttons (▮◀ ▶ ▮▮ ▶▮ ■), the voice (♪) and the speed (») are marked with symbols, set
+by =th-tts-header-labels=; hover over one to see what it is.
 
 Text is read sentence by sentence. Where a sentence ends follows
 =th-tts-sentence-end-double-space=: by default the buffer's
