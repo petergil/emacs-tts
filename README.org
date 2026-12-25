@@ -99,7 +99,7 @@ To transform text before synthesis, add functions to
 emacs -Q --batch -L . -l th-tts-test.el -f ert-run-tests-batch-and-exit
 #+end_src
 
-=make test= does the same in about a third of the time, by splitting the tests over 8
+=make test= does the same several times faster, by splitting the tests over 16
 Emacs processes with =scripts/run-tests.sh=, or e.g. 4 with =make test SHARDS=4=.
 
 =make coverage= shows which lines the tests do not run.

@@ -2,11 +2,11 @@
 # Run the tests split over several Emacs processes, as most of their time is
 # spent waiting.  Prints the output of the processes that failed.
 #
-# Usage: scripts/run-tests.sh [PROCESSES]    (default 8)
+# Usage: scripts/run-tests.sh [PROCESSES]    (default 16)
 # Set EMACS to use another Emacs than the one in PATH.
 
 set -u
-jobs=${1:-8}
+jobs=${1:-16}
 if ! [[ $jobs =~ ^[1-9][0-9]*$ ]]; then
     echo "Usage: $0 [PROCESSES]" >&2
     exit 2
