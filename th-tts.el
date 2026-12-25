@@ -419,8 +419,10 @@ corrupted or unexpected path."
        (file-directory-p dir)
        (not (file-symlink-p (directory-file-name dir)))
        (string-prefix-p "th-tts-" (file-name-nondirectory (directory-file-name dir)))
-       (file-equal-p (file-name-directory (directory-file-name dir))
-                     temporary-file-directory)))
+       ;; Not `file-equal-p': it compares the attributes of the two, which
+       ;; differ if another program creates a file there in between
+       (string= (file-truename (file-name-directory (directory-file-name dir)))
+                (file-truename (file-name-as-directory temporary-file-directory)))))
 
 (defun th-tts--session-delete-files (session)
   "Delete SESSION's temporary directory and the audio files in it.

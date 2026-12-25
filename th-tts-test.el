@@ -1009,6 +1009,22 @@ In two paragraphs, with point where the \"|\" in AT is."
       (delete-directory parent t)
       (delete-directory unprefixed t))))
 
+(ert-deftest th-tts-test-delete-guard-busy-directory ()
+  "Other programs using the temporary directory do not prevent deletion."
+  (let* ((parent (make-temp-file "guard-parent-" t))
+         (temporary-file-directory (file-name-as-directory parent))
+         (dir (make-temp-file "th-tts-" t))
+         (attributes (symbol-function 'file-attributes))
+         (time 0))
+    (unwind-protect
+        ;; as if something was created in it before each look at it
+        (cl-letf (((symbol-function 'file-attributes)
+                   (lambda (&rest args)
+                     (set-file-times parent (cl-incf time))
+                     (apply attributes args))))
+          (should (th-tts--own-temp-directory-p dir)))
+      (delete-directory parent t))))
+
 ;;;; Cancelled processes are not errors
 
 (defmacro th-tts-test--capturing-messages (var &rest body)
