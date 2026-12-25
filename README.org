@@ -56,6 +56,13 @@ Playback starts once the first sentence has been synthesized, and the rest are
 synthesized while it plays. A long first sentence is split at a comma or similar
 so that playback starts sooner; see =th-tts-first-chunk-max-length=.
 
+In Org buffers the markup is made easier to listen to: =#+TITLE: x= is read as
+"TITLE: x", =:PROPERTIES:= and =:END:= are skipped, and heading stars, emphasis
+markers and the colons around property names and tags are left out. This is one of
+=th-tts-preprocessing-functions=, to which you can add your own. They are given
+each sentence with its text properties, including the faces from syntax
+highlighting, and its position in the buffer in =th-tts-source-bounds=.
+
 To fix a word the voice gets wrong, or to expand an abbreviation, add it to
 =th-tts-pronunciations=:
 

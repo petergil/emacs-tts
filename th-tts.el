@@ -131,10 +131,14 @@ Applied by `th-tts--preprocess-pronunciations', which must be in
   :group 'th-tts)
 
 (defcustom th-tts-preprocessing-functions
-  '(th-tts--preprocess-collapse-whitespace th-tts--preprocess-org-links
-    th-tts--preprocess-pronunciations)
+  '(th-tts--preprocess-org-markup th-tts--preprocess-collapse-whitespace
+    th-tts--preprocess-org-links th-tts--preprocess-pronunciations)
   "List of functions to preprocess TTS text per sentence, applied in order.
-Each function takes a string (sentence text) and returns the transformed string."
+Each function takes a string (sentence text) and returns the transformed string.
+The string has the text properties of the buffer, such as `face' from
+syntax highlighting; those left at the end are removed.  Replaced text
+loses them, so functions that use them should come first.  The functions
+run in the buffer being read, with `th-tts-source-bounds' bound."
   :type '(repeat function)
   :group 'th-tts)
 
@@ -432,6 +436,98 @@ Refuses, with a log entry, if the directory is not one th-tts made."
 
 ;;;; Pre-processing
 
+(defvar th-tts-source-bounds nil
+  "While preprocessing, the (BEG . END) of the text in the current buffer.
+For functions in `th-tts-preprocessing-functions' that look at the buffer
+itself, e.g. with `syntax-ppss', `org-element-at-point' or tree-sitter.
+Offsets into the string match offsets from BEG only for the first
+function, as earlier ones may have changed the text.")
+
+(defvar org-emph-re)
+(defvar org-verbatim-re)
+
+(defun th-tts--face-at-p (pos text &rest faces)
+  "Return non-nil if TEXT has one of FACES at POS."
+  (let ((face (get-text-property pos 'face text)))
+    (seq-intersection (ensure-list face) faces)))
+
+(defun th-tts--org-strip-emphasis (text)
+  "Remove the emphasis markers in TEXT, e.g. the asterisks of *bold*.
+Only where Org fontified them as emphasis, so not in source blocks."
+  ;; Verbatim last and once: markers inside =code= are not markup.  The
+  ;; others repeatedly, as they nest.
+  (pcase-dolist (`(,re . ,nested) `((,org-emph-re . t) (,org-verbatim-re)))
+    (let ((start 0))
+      (while (string-match re text start)
+        (if (and (get-text-property (match-beginning 3) 'org-emphasis text)
+                 ;; Org sets that property within blocks too
+                 (not (th-tts--face-at-p (match-beginning 3) text 'org-block)))
+            (let ((beg (match-beginning 2)))
+              (setq start (if nested beg (+ beg (length (match-string 4 text))))
+                    text (concat (substring text 0 beg)
+                                 (match-string 4 text)
+                                 (substring text (match-end 2)))))
+          (setq start (match-end 3))))))
+  text)
+
+(defun th-tts--org-line (line)
+  "Return LINE of an Org buffer as it should be read, or nil to skip it.
+What kind of line it is comes from the faces Org gave it."
+  (let ((pos (string-match "[^ \t]" line))
+        (case-fold-search t)
+        structural)
+    (cond
+     ((null pos) line)
+     ;; :PROPERTIES:, :END: and other drawer delimiters
+     ((th-tts--face-at-p pos line 'org-drawer) nil)
+     (t
+      (cond
+       ;; #+TITLE: text, and :PROPERTY: value
+       ((or (and (th-tts--face-at-p pos line 'org-document-info-keyword 'org-meta-line)
+                 (string-match (rx bos (* blank) "#+" (group (+ (not (any " \t:")))) ":")
+                               line))
+            (and (th-tts--face-at-p pos line 'org-special-keyword)
+                 (string-match (rx bos (* blank) ":" (group (+ (not (any " \t:")))) (? "+") ":")
+                               line)))
+        (setq structural t
+              line (concat (string-replace "_" " " (match-string 1 line)) ":"
+                           (substring line (match-end 0)))))
+       ;; SCHEDULED: and the like
+       ((th-tts--face-at-p pos line 'org-special-keyword)
+        (setq structural t))
+       ;; * Heading
+       ((string-match (rx bos (+ "*") (+ blank)) line)
+        (setq structural t
+              line (substring line (match-end 0)))))
+      ;; :tag1:tag2: at the end, of a heading or #+FILETAGS:
+      (when (and structural
+                 (string-match (rx (+ blank) ":" (group (+ (any alnum "_@#%:"))) ":"
+                                   (* blank) eos)
+                               line))
+        (setq line (concat (substring line 0 (match-beginning 0))
+                           (if (eq ?: (aref line (1- (match-beginning 0)))) " " ", ")
+                           (string-replace ":" ", " (match-string 1 line)))))
+      ;; Lines are joined later: end this one, so that it does not run
+      ;; into the next
+      (if (and structural (string-match-p (rx (not (any ".!?:;, \t")) (* blank) eos) line))
+          (concat (string-trim-right line) ".")
+        line)))))
+
+(defun th-tts--preprocess-org-markup (text)
+  "Make the Org markup in TEXT natural to listen to, in `org-mode' buffers.
+Keywords and properties lose their punctuation (\"#+TITLE: x\" is read
+\"TITLE: x.\"), drawer delimiters are skipped, and headings lose their
+stars and the colons around tags.  Emphasis markers are removed.
+It mostly goes by the faces Org put on TEXT, so it must run before
+functions that change the text, and in a buffer with highlighting turned
+off only the headings are changed."
+  (if (derived-mode-p 'org-mode)
+      (string-join (delq nil (mapcar #'th-tts--org-line
+                                     (split-string (th-tts--org-strip-emphasis text)
+                                                   "\n")))
+                   "\n")
+    text))
+
 (defun th-tts--preprocess-collapse-whitespace (text)
   "Replace each run of whitespace in TEXT, newlines included, with one space.
 A sentence wrapped over several lines otherwise reaches the server with
@@ -483,7 +579,8 @@ To be matched with `case-fold-search' nil and the standard syntax table."
 (defun th-tts--chunk-entry (beg end)
   "Return (text beg end) for the buffer text from BEG to END, or nil.
 The positions are trimmed of surrounding whitespace, and the text is
-passed through `th-tts-preprocessing-functions'.  Nil if no text is left."
+passed through `th-tts-preprocessing-functions'.  Nil if only whitespace
+is left."
   (save-excursion
     (goto-char beg)
     (skip-chars-forward " \t\n\r" end)
@@ -493,16 +590,21 @@ passed through `th-tts-preprocessing-functions'.  Nil if no text is left."
       ;; not to itself with beg > end
       (skip-chars-backward " \t\n\r" actual-beg)
       (let ((actual-end (point))
-            (text (buffer-substring-no-properties actual-beg (point))))
-        (dolist (func th-tts-preprocessing-functions)
-          (setq text (funcall func text)))
-        (when (> (length text) 0)
-          (list text actual-beg actual-end))))))
+            (text (buffer-substring actual-beg (point))))
+        (let ((th-tts-source-bounds (cons actual-beg actual-end)))
+          (dolist (func th-tts-preprocessing-functions)
+            (setq text (funcall func text))))
+        (unless (string-blank-p text)
+          (list (substring-no-properties text) actual-beg actual-end))))))
 
 (defun th-tts--split-into-sentences (beg end)
   "Split the text between BEG and END into a list of sentences.
 Each sentence is returned as (text beg end), see `th-tts--chunk-entry'.
 Sentences end as `th-tts-sentence-end-double-space' says."
+  ;; Text not yet displayed has no faces, and preprocessing would depend on
+  ;; how far the user has scrolled.  Not where highlighting is turned off.
+  (when font-lock-mode
+    (font-lock-ensure beg end))
   (let (sentences)
     (th-tts--with-sentence-rules
       (save-excursion

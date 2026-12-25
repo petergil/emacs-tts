@@ -322,7 +322,7 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
   (should (equal (th-tts-test--split-single-spaced
                   "* Heading with Dr.\nBody text etc.\n- item e.g.\n- next item\n"
                   #'org-mode)
-                 '("* Heading with Dr." "Body text etc." "- item e.g." "- next item")))
+                 '("Heading with Dr." "Body text etc." "- item e.g." "- next item")))
   ;; a list item wrapped onto a continuation line still continues
   (should (equal (th-tts-test--split-single-spaced "- item with e.g.\n  more text. End.\n"
                                                    #'org-mode)
@@ -350,6 +350,78 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
       (pcase-let ((`(,beg . ,end) (th-tts--sentence-bounds t)))
         (should (equal (buffer-substring-no-properties beg end)
                        "Dr. Who met Mr. Smith."))))))
+
+;;;; Text properties and Org markup
+
+(defun th-tts-test--org-chunks (text)
+  "Chunk texts of TEXT in a highlighted Org buffer, one space ending sentences."
+  (with-temp-buffer
+    (insert text)
+    (org-mode)
+    ;; the mode function refuses to turn it on in batch
+    (setq-local font-lock-mode t)
+    (let ((th-tts-sentence-end-double-space nil))
+      (mapcar #'car (th-tts--split-into-sentences (point-min) (point-max))))))
+
+(ert-deftest th-tts-test-preprocessing-sees-properties ()
+  "Functions get faces and source bounds; the result has no properties."
+  (with-temp-buffer
+    (insert "  (foo) ; note\n")
+    (emacs-lisp-mode)
+    (setq-local font-lock-mode t)
+    (let* (seen
+           (th-tts-preprocessing-functions
+            (list (lambda (text)
+                    ;; also called for the empty rest of the buffer
+                    (unless seen
+                      (setq seen (list (get-text-property (string-search "note" text)
+                                                          'face text)
+                                       th-tts-source-bounds
+                                       (buffer-substring-no-properties
+                                        (car th-tts-source-bounds)
+                                        (cdr th-tts-source-bounds)))))
+                    text)))
+           (chunks (th-tts--split-into-sentences (point-min) (point-max))))
+      (should (equal seen '(font-lock-comment-face (3 . 15) "(foo) ; note")))
+      (should (equal-including-properties (caar chunks) "(foo) ; note"))
+      (should-not th-tts-source-bounds))))
+
+(ert-deftest th-tts-test-no-fontification-when-turned-off ()
+  (with-temp-buffer
+    (insert "; note\n")
+    (emacs-lisp-mode)
+    (setq-local font-lock-mode nil)
+    (th-tts--split-into-sentences (point-min) (point-max))
+    (should-not (get-text-property 3 'face))))
+
+(ert-deftest th-tts-test-org-markup ()
+  (pcase-dolist
+      (`(,text . ,chunks)
+       '(("#+TITLE: My notes\n#+AUTHOR: Someone\n\nIntro here."
+          "TITLE: My notes. AUTHOR: Someone. Intro here.")
+         ("#+FILETAGS: :a:b:\n" "FILETAGS: a, b.")
+         ("* Heading\n:PROPERTIES:\n:CUSTOM_ID: x-y\n:Effort:   1:30\n:END:\nBody."
+          "Heading. CUSTOM ID: x-y. Effort: 1:30." "Body.")
+         ("** TODO Heading   :work:home:\nBody." "TODO Heading, work, home. Body.")
+         ("Is *bold /and italic/* or =*code*= ok?" "Is bold and italic or *code* ok?")
+         ("*Bold* first." "Bold first.")
+         ;; not markup
+         ("Take 2 * 3 * 4 and a:b:c." "Take 2 * 3 * 4 and a:b:c.")
+         ("#+begin_src sh\nls *a* b\n#+end_src"
+          "#+begin_src sh ls *a* b #+end_src")
+         ;; wrapped text and links work as before
+         ("See [[https://x.org][the\npage]] now." "See the page now.")))
+    (should (equal (cons text (th-tts-test--org-chunks text))
+                   (cons text chunks)))))
+
+(ert-deftest th-tts-test-org-markup-other-modes ()
+  "Outside Org, text that looks like Org markup is left alone."
+  (should (equal (th-tts-test--split-single-spaced "#+TITLE: Some *text*")
+                 '("#+TITLE: Some *text*"))))
+
+(ert-deftest th-tts-test-org-only-drawer ()
+  "A chunk of which nothing is left is dropped."
+  (should-not (th-tts-test--org-chunks ":PROPERTIES:\n:END:\n")))
 
 ;;;; Splitting a long first chunk
 
