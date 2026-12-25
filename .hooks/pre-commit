@@ -1,0 +1,10 @@
+#!/bin/sh
+# Lint and test what is about to be committed: the staged files, which may
+# differ from those in the working directory.  Skip with --no-verify.
+
+dir=$(mktemp -d) || exit 1
+trap 'rm -rf "$dir"' EXIT
+trap 'exit 130' INT TERM
+
+git checkout-index --all --prefix="$dir/" || exit 1
+make -C "$dir" -j --output-sync --no-print-directory pre-commit
