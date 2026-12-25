@@ -8,7 +8,7 @@
 ;; Tests tagged `:integration' talk to live servers and are skipped when the
 ;; server is not reachable: Kokoro-FastAPI on 127.0.0.1:8880 and lemonade on
 ;; localhost:13305 (the presets' defaults).  No audio is played: sessions use
-;; a stub frontend.
+;; a stub player.
 
 ;;; Code:
 
@@ -58,15 +58,14 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
   "Command standing in for playback; nil for \"true\".")
 
 (defun th-tts-test--stub-play (_file callback)
-  "Stub frontend: run `th-tts-test--play-command', then call CALLBACK."
+  "Stub player: run `th-tts-test--play-command', then call CALLBACK."
   (th-tts-test--done-process callback th-tts-test--play-command))
 
 (defmacro th-tts-test--with-session-env (&rest body)
-  "Run BODY with a fresh session state, the stub frontend and globals restored."
+  "Run BODY with a fresh session state, the stub player and globals restored."
   (declare (indent 0))
   `(let ((th-tts--current-session nil)
-         (th-tts-frontend 'stub)
-         (th-tts-frontend-play-function-alist '((stub . th-tts-test--stub-play)))
+         (th-tts-play-function #'th-tts-test--stub-play)
          (th-tts-enable-automode nil)
          (th-tts-voice nil)
          (th-tts-current-backend nil))
@@ -382,8 +381,10 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
     (org-mode)
     ;; the mode function refuses to turn it on in batch
     (setq-local font-lock-mode t)
-    (let ((th-tts-sentence-end-double-space nil))
-      (mapcar #'car (th-tts--split-into-sentences (point-min) (point-max))))))
+    ;; without treating blocks
+    (let ((th-tts-segment-functions nil)
+          (th-tts-sentence-end-double-space nil))
+      (mapcar #'car (th-tts--split-text (point-min) (point-max))))))
 
 (ert-deftest th-tts-test-preprocessing-sees-properties ()
   "Functions get faces and source bounds; the result has no properties."
@@ -403,7 +404,7 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
                                         (car th-tts-source-bounds)
                                         (cdr th-tts-source-bounds)))))
                     text)))
-           (chunks (th-tts--split-into-sentences (point-min) (point-max))))
+           (chunks (th-tts--split-text (point-min) (point-max))))
       (should (equal seen '(font-lock-comment-face (3 . 15) "(foo) ; note")))
       (should (equal-including-properties (caar chunks) "(foo) ; note"))
       (should-not th-tts-source-bounds))))
@@ -413,7 +414,7 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
     (insert "; note\n")
     (emacs-lisp-mode)
     (setq-local font-lock-mode nil)
-    (th-tts--split-into-sentences (point-min) (point-max))
+    (th-tts--split-text (point-min) (point-max))
     (should-not (get-text-property 3 'face))))
 
 (ert-deftest th-tts-test-org-markup ()
@@ -443,7 +444,7 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
   (pcase-dolist
       (`(,text ,spoken)
        '(("Due <2026-12-24 Thu>, ok." "Due Thursday, December 24, 2026, ok.")
-         ("On [2026-12-04 Fri 9:05] too." "On Friday, December 4, 2026 at 9:05 too.")
+         ("On [2026-12-04 Fri 09:05] too." "On Friday, December 4, 2026 at 09:05 too.")
          ("SCHEDULED: <2026-12-24 Thu 14:00 .+1w -3d>"
           "SCHEDULED: Thursday, December 24, 2026 at 14:00, repeating every week.")
          ("<2026-12-24 Thu ++2m>" "Thursday, December 24, 2026, repeating every 2 months")
@@ -466,6 +467,8 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
          ;; no duration when it is unknown or negative
          ("<2026-12-24 Thu 10:00>--<2026-12-26 Sat>"
           "From Thursday, December 24, 2026 at 10:00 to Saturday, December 26, 2026")
+         ("<2026-12-24 Thu>--<2026-12-26 Sat 10:00>"
+          "From Thursday, December 24, 2026 to Saturday, December 26, 2026 at 10:00")
          ("<2026-12-24 Thu 10:00-09:00>"
           "From Thursday, December 24, 2026 at 10:00 to 09:00")
          ;; not in code, nor what is no timestamp
@@ -476,6 +479,13 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
     (should (equal (cons text (th-tts-test--org-chunks text)) (list text spoken))))
   (let ((th-tts-org-date-format "%B %-d"))
     (should (equal (th-tts-test--org-chunks "<2026-12-24 Thu>") '("December 24")))))
+
+(ert-deftest th-tts-test-org-link-without-description ()
+  (should (equal (th-tts-test--org-chunks "See [[file:foo.org]] and [[x][the y]].")
+                 '("See file:foo.org and the y.")))
+  ;; elsewhere double brackets alone are not a link
+  (should (equal (th-tts-test--split-single-spaced "Test [[ -f x ]].")
+                 '("Test [[ -f x ]]."))))
 
 (ert-deftest th-tts-test-org-effort ()
   (pcase-dolist (`(,value ,spoken) '(("0:20" "20 minutes") ("2h 5min" "2 hours 5 minutes")
@@ -1074,10 +1084,10 @@ MAX defaults to 40; `none' stands for nil."
   "A chunk whose playback fails is marked failed and playback goes on."
   (th-tts-test--with-session-env
     (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
-          (th-tts-frontend-play-function-alist
-           `((stub . ,(lambda (file callback)
-                        (th-tts-test--done-process
-                         callback (if (string-match-p "/0-" file) '("false") '("true"))))))))
+          (th-tts-play-function
+           (lambda (file callback)
+             (th-tts-test--done-process
+              callback (if (string-match-p "/0-" file) '("false") '("true"))))))
       (ert-with-test-buffer (:name "src")
         (insert th-tts-test--text)
         (th-tts-read)

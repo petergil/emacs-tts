@@ -67,6 +67,20 @@ Day and month names are in English, as are the words around the date."
 (defvar org-effort-property)
 (declare-function org-duration-p "org-duration" (duration &optional canonical))
 (declare-function org-duration-to-minutes "org-duration" (duration &optional canonical))
+(declare-function org-element-at-point "org-element" (&optional epom cached-only))
+(declare-function org-element-lineage "org-element-ast" (datum &optional types with-self))
+(declare-function org-element-map "org-element"
+                  (data types fun &optional info first-match no-recursion
+                        with-affiliated no-undefer))
+(declare-function org-element-parse-buffer "org-element"
+                  (&optional granularity visible-only keep-deferred))
+(declare-function org-element-property "org-element-ast"
+                  (property node &optional dflt force-undefer))
+(declare-function org-element-type "org-element-ast" (node &optional anonymous))
+(declare-function org-link-display-format "ol" (s))
+(declare-function org-timestamp-from-string "org" (s))
+(declare-function org-timestamp-to-time "org" (timestamp &optional end))
+(declare-function th-tts--trim-bounds "th-tts" (beg end))
 (defvar org-emph-re)
 (defvar org-verbatim-re)
 
@@ -95,36 +109,11 @@ Only where Org fontified them as emphasis, so not in source blocks."
   text)
 
 (defconst th-tts--org-timestamp-regexp
-  (let ((timestamp (rx (any "<[") (= 4 digit) "-" (= 2 digit) "-" (= 2 digit)
-                       (* (not (any "]>\n"))) (any "]>"))))
-    (concat "\\(" timestamp "\\)"
-            "\\(?:--\\(" timestamp "\\)"
+  (let ((timestamp "[<[][0-9]\\{4\\}-[0-9]\\{2\\}-[0-9]\\{2\\}[^]>\n]*[]>]"))
+    (concat "\\(" timestamp "\\(?:--" timestamp "\\)?\\)"
             ;; the duration of a CLOCK line
-            "\\(?:[ \t]*=>[ \t]*\\([0-9]+:[0-9][0-9]\\)\\)?\\)?"))
-  "Matches an Org timestamp (1), or a range to (2) of a written duration (3).")
-
-(defun th-tts--org-parse-timestamp (timestamp)
-  "Return (DATE START END REPEATER) for the Org TIMESTAMP, a string.
-DATE is a list (YEAR MONTH DAY), START and END are strings such as
-\"10:00\" or nil, REPEATER is a string such as \"1w\" or nil."
-  (let ((date (mapcar #'string-to-number
-                      (split-string (substring timestamp 1 11) "-")))
-        (time (rx (** 1 2 digit) ":" (= 2 digit)))
-        start end repeater)
-    (when (string-match (concat " \\(" time "\\)\\(?:-\\(" time "\\)\\)?") timestamp)
-      (setq start (match-string-no-properties 1 timestamp)
-            end (match-string-no-properties 2 timestamp)))
-    (when (string-match (rx " " (or "+" "++" ".+") (group (+ digit) (any "hdwmy")))
-                        timestamp)
-      (setq repeater (match-string-no-properties 1 timestamp)))
-    (list date start end repeater)))
-
-(defun th-tts--org-encode-time (date time)
-  "Return the Lisp time of DATE, a list (YEAR MONTH DAY), at TIME or midnight."
-  (pcase-let ((`(,year ,month ,day) date)
-              (`(,hour ,minute) (mapcar #'string-to-number
-                                        (split-string (or time "0:00") ":"))))
-    (encode-time (list 0 minute hour day month year nil -1 nil))))
+            "\\(?:[ \t]*=>[ \t]*\\([0-9]+:[0-9][0-9]\\)\\)?"))
+  "Matches an Org timestamp or range (1), and the duration written after it (2).")
 
 (defun th-tts--count-noun (count noun)
   "Return COUNT and NOUN as text, with NOUN in the plural unless COUNT is 1."
@@ -139,66 +128,77 @@ DATE is a list (YEAR MONTH DAY), START and END are strings such as
                          unless (zerop count) collect (th-tts--count-noun count noun))))
     (if parts (string-join parts " ") "0 minutes")))
 
-(defun th-tts--org-spoken-timestamp (from &optional to duration)
-  "Return the Org timestamp FROM, or the range from it to TO, in words.
-DURATION is the one written after the range, as H:MM; without it the
-duration is computed.  Between dates without times it counts both days."
-  (pcase-let* ((`(,date ,start ,end ,repeater) (th-tts--org-parse-timestamp from))
-               (`(,to-date ,to-time) (and to (th-tts--org-parse-timestamp to)))
-               ;; <2026-12-24 Thu 10:00-11:30> is a range too
-               (to-date (or to-date (and end date)))
-               (to-time (if to to-time end))
-               (say (lambda (date time)
-                      (let ((system-time-locale "C"))
-                        (concat (format-time-string th-tts-org-date-format
-                                                    (th-tts--org-encode-time date nil))
-                                (and time (concat " at " time))))))
-               (repeat (and repeater
-                            (let ((count (string-to-number repeater))
-                                  (unit (cdr (assq (aref repeater (1- (length repeater)))
-                                                   '((?h . "hour") (?d . "day") (?w . "week")
-                                                     (?m . "month") (?y . "year"))))))
-                              (concat ", repeating every "
-                                      (if (= count 1) unit
-                                        (th-tts--count-noun count unit)))))))
+(defun th-tts--org-end-time-p (timestamp)
+  "Return non-nil if the end of the range TIMESTAMP is written with a time.
+Org takes an end without one to be at the time of the start."
+  (string-match-p (rx ":" (= 2 digit) (* (not (any "][<>"))) (any "]>") eos)
+                  (org-element-property :raw-value timestamp)))
+
+(defun th-tts--org-timestamp-minutes (timestamp)
+  "Return how long the range of the Org TIMESTAMP object is, in minutes.
+Between dates without times both days count.  Return nil if only one side
+has a time, or if the range ends before it starts."
+  (let ((timed (org-element-property :hour-start timestamp))
+        (minutes (/ (float-time (time-subtract (org-timestamp-to-time timestamp t)
+                                               (org-timestamp-to-time timestamp)))
+                    60)))
+    (unless (or (< minutes 0)
+                (xor timed (th-tts--org-end-time-p timestamp)))
+      (if timed
+          minutes
+        ;; rounded, as days are not 24 hours when summer time starts or ends
+        (* 1440 (1+ (round minutes 1440)))))))
+
+(defun th-tts--org-spoken-timestamp (timestamp &optional duration)
+  "Return the Org TIMESTAMP object, which may be a range, in words.
+DURATION is the one written after a range, as H:MM; without it the
+duration is computed."
+  (let* ((get (lambda (property) (org-element-property property timestamp)))
+         (end-time (th-tts--org-end-time-p timestamp))
+         (say (lambda (format end)
+                (let ((system-time-locale "C"))
+                  (format-time-string format (org-timestamp-to-time timestamp end)))))
+         (say-date (lambda (end)
+                     (concat (funcall say th-tts-org-date-format end)
+                             (when (if end end-time (funcall get :hour-start))
+                               (funcall say " at %H:%M" end)))))
+         (count (funcall get :repeater-value))
+         (unit (funcall get :repeater-unit)))
     (concat
-     (if (not to-date)
-         (funcall say date start)
-       (let ((minutes
-              (cond (duration (pcase-let ((`(,h ,m) (split-string duration ":")))
-                                (+ (* 60 (string-to-number h)) (string-to-number m))))
-                    ;; with a time on one side only, it is not known
-                    ((eq (null start) (null to-time))
-                     (+ (/ (float-time (time-subtract
-                                        (th-tts--org-encode-time to-date to-time)
-                                        (th-tts--org-encode-time date start)))
-                           60)
-                        (if start 0 1440))))))
-         ;; across a change to or from summer time, a day is not 24 hours
-         (when (and minutes (not start) (not duration))
-           (setq minutes (* 1440 (round minutes 1440))))
-         (concat "From " (funcall say date start) " to "
-                 (if (and to-time (equal date to-date))
-                     to-time
-                   (funcall say to-date to-time))
-                 (and minutes (>= minutes 0)
-                      (concat ", duration " (th-tts--spoken-duration minutes))))))
-     repeat)))
+     (if (not (memq (funcall get :type) '(active-range inactive-range)))
+         (funcall say-date nil)
+       (let ((minutes (if duration
+                          (org-duration-to-minutes duration)
+                        (th-tts--org-timestamp-minutes timestamp))))
+         (concat "From " (funcall say-date nil) " to "
+                 (if (and end-time
+                          (string= (funcall say "%F" nil) (funcall say "%F" t)))
+                     (funcall say "%H:%M" t)
+                   (funcall say-date t))
+                 (when minutes
+                   (concat ", duration " (th-tts--spoken-duration minutes))))))
+     (when count
+       (concat ", repeating every "
+               (if (= count 1)
+                   (symbol-name unit)
+                 (th-tts--count-noun count (symbol-name unit))))))))
 
 (defun th-tts--org-speak-timestamps (text)
   "Replace the Org timestamps and timestamp ranges in TEXT with words.
 Only where Org fontified them as dates, and not in code."
   (let ((start 0))
     (while (string-match th-tts--org-timestamp-regexp text start)
-      (let ((beg (match-beginning 0))
-            (end (match-end 0)))
-        (if (and (th-tts--face-at-p (1+ beg) text 'org-date 'org-document-info)
-                 (not (th-tts--face-at-p (1+ beg) text
-                                         'org-block 'org-verbatim 'org-code)))
-            (let ((spoken (save-match-data
-                            (th-tts--org-spoken-timestamp (match-string 1 text)
-                                                          (match-string 2 text)
-                                                          (match-string 3 text)))))
+      (let* ((beg (match-beginning 0))
+             (end (match-end 0))
+             (duration (match-string-no-properties 2 text))
+             (timestamp
+              (and (th-tts--face-at-p (1+ beg) text 'org-date 'org-document-info)
+                   (not (th-tts--face-at-p (1+ beg) text
+                                           'org-block 'org-verbatim 'org-code))
+                   ;; nil if it is not a valid one after all
+                   (org-timestamp-from-string (match-string-no-properties 1 text)))))
+        (if timestamp
+            (let ((spoken (th-tts--org-spoken-timestamp timestamp duration)))
               (setq start (+ beg (length spoken))
                     text (concat (substring text 0 beg) spoken (substring text end))))
           (setq start end)))))
@@ -274,34 +274,22 @@ off only the headings are changed."
     text))
 
 (defun th-tts--preprocess-org-links (text)
-  "Replace `org-mode' links [[url][description]] with description in TEXT."
-  (replace-regexp-in-string (rx "[[" (+? nonl) "][" (group (+? nonl)) "]]")
-                            "\\1" text))
+  "Replace the Org links in TEXT with what Org displays for them.
+That is the description of [[url][description]], in any mode, and the url
+of [[url]], in `org-mode' only, as double brackets are common elsewhere."
+  (if (string-search (if (derived-mode-p 'org-mode) "[[" "][") text)
+      (progn (require 'ol)
+             (org-link-display-format text))
+    text))
 
 ;;;; Blocks
-
-(declare-function org-element-at-point "org-element" (&optional epom cached-only))
-(declare-function org-element-lineage "org-element-ast" (datum &optional types with-self))
-(declare-function org-element-map "org-element"
-                  (data types fun &optional info first-match no-recursion
-                        with-affiliated no-undefer))
-(declare-function org-element-parse-buffer "org-element"
-                  (&optional granularity visible-only keep-deferred))
-(declare-function org-element-property "org-element-ast"
-                  (property node &optional dflt force-undefer))
-(declare-function org-element-type "org-element-ast" (node &optional anonymous))
 
 (defun th-tts--org-block-bounds (element)
   "Return (BEG . END) of the Org ELEMENT.
 Without affiliated keywords such as #+CAPTION:, indentation before it and
 blank lines after it."
-  (save-excursion
-    (goto-char (org-element-property :end element))
-    (skip-chars-backward " \t\n\r")
-    (let ((end (point)))
-      (goto-char (org-element-property :post-affiliated element))
-      (skip-chars-forward " \t" end)
-      (cons (point) end))))
+  (th-tts--trim-bounds (org-element-property :post-affiliated element)
+                       (org-element-property :end element)))
 
 (defun th-tts--org-outermost-block (pos)
   "Return the bounds of the outermost block of `th-tts-org-blocks' at POS.

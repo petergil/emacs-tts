@@ -48,7 +48,7 @@
 ;;
 ;; To add a backend type, see the commentary of th-tts-backend.el.  To add
 ;; an audio player, define a function like `th-tts--ffplay-play-audio' and
-;; add it to `th-tts-frontend-play-function-alist'.  To transform text
+;; set `th-tts-play-function' to it.  To transform text
 ;; before synthesis, add functions to `th-tts-preprocessing-functions'.
 
 ;;; Changelog:
@@ -104,15 +104,12 @@ argument sets it buffer-locally."
   :type 'number
   :group 'th-tts)
 
-(defcustom th-tts-frontend 'ffplay
-  "The TTS frontend currently in use for playing audio files."
-  :type 'symbol
-  :group 'th-tts)
-
-(defcustom th-tts-frontend-play-function-alist
-  '((ffplay . th-tts--ffplay-play-audio))
-  "Alist mapping frontends to their audio playback functions."
-  :type '(alist :key-type symbol :value-type function)
+(defcustom th-tts-play-function #'th-tts--ffplay-play-audio
+  "Function that plays an audio file.
+It is called with the file and a callback, and returns the process that
+plays it.  It must call the callback once when that ends, with nil or an
+error string.  Deleting the process must stop playback."
+  :type 'function
   :group 'th-tts)
 
 (defcustom th-tts-pronunciations nil
@@ -343,7 +340,7 @@ in which case it is BACKEND's default voice."
           :speed th-tts-speed
           :format (th-tts-backend-audio-format backend))))
 
-;;;; Frontend: ffplay
+;;;; Playing audio: ffplay
 
 (defun th-tts--ffplay-play-audio (file callback)
   "Play the audio FILE using ffplay.
@@ -370,8 +367,8 @@ Used for highlighting and autoscroll.")
   (end nil :documentation "Marker (or position) in the session's buffer where this chunk ends.")
   (status 'pending :documentation "pending | requesting | ready | playing | error")
   (file nil :documentation "path to the generated audio file")
-  (request-proc nil :documentation "Process for audio generation.")
-  (audio-proc nil :documentation "Process for audio playback.")
+  (proc nil :documentation "Process generating the audio (status requesting) or
+playing it (status playing).")
   (overlay nil :documentation "Overlay for highlighting the sentence.")
   (error nil :documentation "Error string if status is error."))
 
@@ -502,35 +499,34 @@ To be matched with `case-fold-search' nil and the standard syntax table."
                  match))
            text t t))))))
 
+(defun th-tts--trim-bounds (beg end)
+  "Return (BEG . END) without the whitespace at either end between them."
+  (save-excursion
+    (goto-char beg)
+    (skip-chars-forward " \t\n\r" end)
+    (setq beg (point))
+    (goto-char end)
+    ;; Not past BEG, also if there is only whitespace
+    (skip-chars-backward " \t\n\r" beg)
+    (cons beg (point))))
+
 (defun th-tts--chunk-entry (beg end)
   "Return (text beg end) for the buffer text from BEG to END, or nil.
 The positions are trimmed of surrounding whitespace, and the text is
 passed through `th-tts-preprocessing-functions'.  Nil if only whitespace
 is left."
-  (save-excursion
-    (goto-char beg)
-    (skip-chars-forward " \t\n\r" end)
-    (let ((actual-beg (point)))
-      (goto-char end)
-      ;; Not past actual-beg: a whitespace-only segment must trim to "",
-      ;; not to itself with beg > end
-      (skip-chars-backward " \t\n\r" actual-beg)
-      (let ((actual-end (point))
-            (text (buffer-substring actual-beg (point))))
-        (let ((th-tts-source-bounds (cons actual-beg actual-end)))
-          (dolist (func th-tts-preprocessing-functions)
-            (setq text (funcall func text))))
-        (unless (string-blank-p text)
-          (list (substring-no-properties text) actual-beg actual-end))))))
+  (pcase-let* ((th-tts-source-bounds (th-tts--trim-bounds beg end))
+               (`(,beg . ,end) th-tts-source-bounds)
+               (text (buffer-substring beg end)))
+    (dolist (func th-tts-preprocessing-functions)
+      (setq text (funcall func text)))
+    (unless (string-blank-p text)
+      (list (substring-no-properties text) beg end))))
 
 (defun th-tts--split-into-sentences (beg end)
   "Split the text between BEG and END into a list of sentences.
 Each sentence is returned as (text beg end), see `th-tts--chunk-entry'.
 Sentences end as `th-tts-sentence-end-double-space' says."
-  ;; Text not yet displayed has no faces, and preprocessing would depend on
-  ;; how far the user has scrolled.  Not where highlighting is turned off.
-  (when font-lock-mode
-    (font-lock-ensure beg end))
   (let (sentences)
     (th-tts--with-sentence-rules
       (save-excursion
@@ -560,8 +556,6 @@ one of:
   "Return an entry for each line between BEG and END that is not blank.
 See `th-tts--chunk-entry'.  With ROWS non-nil the lines are those of an
 Org table, of which only the cells are read."
-  (when font-lock-mode
-    (font-lock-ensure beg end))
   (save-excursion
     (goto-char beg)
     (cl-loop while (< (point) end)
@@ -581,25 +575,20 @@ Org table, of which only the cells are read."
   "Return the entries for everything to read between BEG and END.
 See `th-tts--chunk-entry'.  These are sentences, except in the segments
 that `th-tts-segment-functions' find."
-  (save-excursion
-    (goto-char beg)
-    (skip-chars-forward " \t\n\r" end)
-    (setq beg (point))
-    (goto-char end)
-    (skip-chars-backward " \t\n\r" beg)
-    (setq end (point)))
-  (let ((pos beg)
-        entries)
+  ;; Text not yet displayed has no faces, and preprocessing would depend on
+  ;; how far the user has scrolled.  Not where highlighting is turned off.
+  (when font-lock-mode
+    (font-lock-ensure beg end))
+  (pcase-let* ((`(,beg . ,end) (th-tts--trim-bounds beg end))
+               (pos beg)
+               (entries nil))
     (pcase-dolist (`(,seg-beg ,seg-end ,kind ,text)
                    (run-hook-with-args-until-success 'th-tts-segment-functions beg end))
       (when (< pos seg-beg)
         (push (th-tts--split-into-sentences pos seg-beg) entries))
       (push (pcase kind
-              ('say (list (list text seg-beg
-                                ;; not the line break, for highlighting
-                                (save-excursion (goto-char seg-end)
-                                                (skip-chars-backward " \t\n\r" seg-beg)
-                                                (point)))))
+              ('say (pcase-let ((`(,beg . ,end) (th-tts--trim-bounds seg-beg seg-end)))
+                      (list (list text beg end))))
               ('lines (th-tts--line-entries seg-beg seg-end))
               ('rows (th-tts--line-entries seg-beg seg-end t))
               ('text (th-tts--split-into-sentences seg-beg seg-end)))
@@ -671,6 +660,24 @@ stopped."
     (delete-overlay ov)
     (setf (th-tts--chunk-overlay chunk) nil)))
 
+(defun th-tts--chunk-finished (chunk session proc err doing)
+  "Record that PROC, generating or playing the audio of CHUNK, has ended.
+ERR is nil or an error string, and DOING says what failed, for messages.
+Return nil, having done nothing, if PROC is no longer the process of CHUNK
+or SESSION not the current one.  `th-tts--chunk-stop' clears the process
+before killing it, so what was cancelled is not taken for a failure."
+  (when (and (eq session th-tts--current-session)
+             (eq proc (th-tts--chunk-proc chunk)))
+    (setf (th-tts--chunk-proc chunk) nil
+          (th-tts--chunk-error chunk) err
+          (th-tts--chunk-status chunk) (if err 'error 'ready))
+    (th-tts--log "th-tts--chunk-finished"
+                 (format "%s chunk %d: %s" doing (th-tts--chunk-index chunk) (or err "done")))
+    (when err
+      (message "TTS: Error while %s chunk %d. Check buffer %s for details."
+               doing (th-tts--chunk-index chunk) th-tts-log-buffer-name))
+    t))
+
 (defun th-tts--chunk-generate-audio (chunk)
   "Generate the audio file for CHUNK using the backend in use."
   (let* ((session th-tts--current-session)
@@ -706,57 +713,23 @@ stopped."
             (th-tts-generate
              backend chunk-text temp-file settings
              (lambda (err)
-               ;; Act only if this request is still the chunk's request:
-               ;; `th-tts--chunk-stop' clears it before killing the process,
-               ;; so a cancelled request is not reported as a failure.
-               (when (and (eq session th-tts--current-session)
-                          (eq proc (th-tts--chunk-request-proc chunk)))
-                 (setf (th-tts--chunk-request-proc chunk) nil)
-                 (let ((waiting (and (= chunk-index (th-tts--session-current-chunk-index session))
-                                     ;; not when paused while waiting for it
-                                     (eq (th-tts--session-status session) 'playing))))
-                   (cond
-                    (err
-                     (setf (th-tts--chunk-error chunk) err
-                           (th-tts--chunk-status chunk) 'error)
-                     (th-tts--log "th-tts--chunk-generate-audio"
-                                  (format "chunk %d failed: %s" chunk-index err))
-                     (message "TTS: Error while generating audio for chunk %s. Check buffer %s for details."
-                              chunk-index th-tts-log-buffer-name)
-                     (when waiting
-                       (th-tts-next)))
-                    (t
-                     (setf (th-tts--chunk-status chunk) 'ready)
-                     (th-tts--log "th-tts--chunk-generate-audio"
-                                  (format "%s generated for chunk %d" temp-file
-                                          chunk-index))
-                     (when waiting
-                       (th-tts-play)))))
+               (when (th-tts--chunk-finished chunk session proc err
+                                             "generating audio for")
+                 (when (and (= chunk-index (th-tts--session-current-chunk-index session))
+                            ;; not when paused while waiting for it
+                            (eq (th-tts--session-status session) 'playing))
+                   (if err (th-tts-next) (th-tts-play)))
                  (th-tts--session-process-next-chunk))))
-            (th-tts--chunk-request-proc chunk) proc))))
+            (th-tts--chunk-proc chunk) proc))))
 
 (defun th-tts--chunk-play (chunk)
-  "Play the audio file associated with CHUNK using the current TTS frontend."
+  "Play the audio file of CHUNK with `th-tts-play-function'."
   (let* ((session th-tts--current-session)
-         (play-function (alist-get th-tts-frontend th-tts-frontend-play-function-alist))
          proc
          (callback
           (lambda (err)
-            ;; As in `th-tts--chunk-generate-audio': ignore playback that
-            ;; `th-tts--chunk-stop' cancelled (pause, next, prev, stop).
-            (when (and (eq session th-tts--current-session)
-                       (eq proc (th-tts--chunk-audio-proc chunk)))
-              (setf (th-tts--chunk-audio-proc chunk) nil)
+            (when (th-tts--chunk-finished chunk session proc err "playing")
               (th-tts--chunk-cleanup-overlay chunk)
-              (if (not err)
-                  (setf (th-tts--chunk-status chunk) 'ready)
-                (setf (th-tts--chunk-status chunk) 'error
-                      (th-tts--chunk-error chunk) (format "playback failed: %s" err))
-                (th-tts--log "th-tts--chunk-play"
-                             (format "chunk %d: playback failed: %s"
-                                     (th-tts--chunk-index chunk) err))
-                (message "TTS: Error while playing chunk %d. Check buffer %s for details."
-                         (th-tts--chunk-index chunk) th-tts-log-buffer-name))
               ;; Go on either way, as after a failed generation
               (th-tts-next)))))
     (pcase-let (((cl-struct th-tts--session buffer) session)
@@ -767,8 +740,8 @@ stopped."
                                             (let ((overlay (make-overlay beg end buffer)))
                                               (overlay-put overlay 'face 'th-tts-highlight)
                                               overlay))
-            proc (funcall play-function file callback)
-            (th-tts--chunk-audio-proc chunk) proc)
+            proc (funcall th-tts-play-function file callback)
+            (th-tts--chunk-proc chunk) proc)
       ;; Ensure the playing chunk is visible in its window if possible
       (when (and th-tts-enable-autoscroll (buffer-live-p buffer))
         (when-let* ((win (get-buffer-window buffer t)))
@@ -783,17 +756,12 @@ The chunk forgets the process before it is killed: `delete-process' runs
 the process sentinel, and the callbacks ignore processes their chunk no
 longer refers to."
   (th-tts--chunk-cleanup-overlay chunk)
-  (pcase (th-tts--chunk-status chunk)
-    ('requesting
-     (let ((proc (th-tts--chunk-request-proc chunk)))
-       (setf (th-tts--chunk-request-proc chunk) nil
-             (th-tts--chunk-status chunk) 'pending)
-       (when (processp proc) (delete-process proc))))
-    ('playing
-     (let ((proc (th-tts--chunk-audio-proc chunk)))
-       (setf (th-tts--chunk-audio-proc chunk) nil
-             (th-tts--chunk-status chunk) 'ready)
-       (when (processp proc) (delete-process proc))))))
+  (let ((proc (th-tts--chunk-proc chunk)))
+    (setf (th-tts--chunk-proc chunk) nil)
+    (pcase (th-tts--chunk-status chunk)
+      ('requesting (setf (th-tts--chunk-status chunk) 'pending))
+      ('playing (setf (th-tts--chunk-status chunk) 'ready)))
+    (when (processp proc) (delete-process proc))))
 
 (defun th-tts--playable-index (index direction)
   "Return the first index from INDEX on, stepping by DIRECTION, not failed.

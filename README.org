@@ -85,7 +85,7 @@ Backends are =cl-defstruct= types derived from =th-tts-backend=, with methods on
 the generic functions in =th-tts-backend.el= (=th-tts-generate= at least). Any
 OpenAI-compatible =/v1/audio/speech= server only needs a =th-tts-openai=
 instance (=th-tts-openai-create=). For audio players, define a function like
-=th-tts--ffplay-play-audio= and add it to =th-tts-frontend-play-function-alist=.
+=th-tts--ffplay-play-audio= and set =th-tts-play-function= to it.
 To transform text before synthesis, add functions to
 =th-tts-preprocessing-functions=; they apply per sentence.
 
