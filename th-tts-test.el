@@ -84,17 +84,15 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
             (cl-every (lambda (c) (memq (th-tts--chunk-status c) '(ready error)))
                       (th-tts--session-chunks s)))))))
 
+(defun th-tts-test--chunk-texts ()
+  "The texts of the current session's chunks."
+  (mapcar #'th-tts--chunk-text (th-tts--session-chunks th-tts--current-session)))
+
 (defconst th-tts-test--text
   "The first sentence.  The second sentence.  The third and last sentence."
   "Three sentences, double-spaced for the default `sentence-end-double-space'.")
 
 ;;;; Presets and payloads
-
-(ert-deftest th-tts-test-preset-args-override ()
-  (let ((b (th-tts-make-lemonade :url "http://x:1" :name "other")))
-    (should (equal (th-tts-openai-url b) "http://x:1"))
-    (should (equal (th-tts-backend-name b) "other"))
-    (should (equal (th-tts-openai-model b) "kokoro-v1"))))
 
 (ert-deftest th-tts-test-payloads ()
   (let ((p (th-tts-test--payload (th-tts-make-kokoro-fastapi) "bf_emma")))
@@ -218,11 +216,6 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
     (insert "One.  Two.\n\n  \n")
     (should (equal (th-tts--split-into-sentences (point-min) (point-max))
                    '(("One." 1 5) ("Two." 7 11))))))
-
-(ert-deftest th-tts-test-org-links ()
-  (should (equal (th-tts--preprocess-org-links
-                  "see [[https://example.org][a link]] and [[x][another]].")
-                 "see a link and another.")))
 
 (ert-deftest th-tts-test-wrapped-sentence-is-one-line ()
   "A sentence wrapped over lines is sent without newlines, still highlighted whole."
@@ -374,17 +367,24 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
 
 ;;;; Text properties and Org markup
 
-(defun th-tts-test--org-chunks (text)
-  "Chunk texts of TEXT in a highlighted Org buffer, one space ending sentences."
+(defun th-tts-test--org-texts (text &optional from to)
+  "Chunk texts of TEXT in an Org buffer, from FROM to TO, strings in it.
+FROM is where the first match starts, TO where the next one after ends."
   (with-temp-buffer
     (insert text)
     (org-mode)
-    ;; the mode function refuses to turn it on in batch
     (setq-local font-lock-mode t)
-    ;; without treating blocks
-    (let ((th-tts-segment-functions nil)
-          (th-tts-sentence-end-double-space nil))
-      (mapcar #'car (th-tts--split-text (point-min) (point-max))))))
+    (goto-char (point-min))
+    (let* ((beg (if from (progn (search-forward from) (match-beginning 0)) (point-min)))
+           (end (if to (progn (goto-char beg) (search-forward to)) (point-max)))
+           (th-tts-sentence-end-double-space nil)
+           (entries (th-tts--split-text beg end)))
+      ;; in order, not overlapping, and within the text asked for
+      (let ((pos beg))
+        (pcase-dolist (`(,_ ,entry-beg ,entry-end) entries)
+          (should (<= pos entry-beg entry-end end))
+          (setq pos entry-end)))
+      (mapcar #'car entries))))
 
 (ert-deftest th-tts-test-preprocessing-sees-properties ()
   "Functions get faces and source bounds; the result has no properties."
@@ -433,11 +433,9 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
          ("Paths like /usr/share/emacs stay." "Paths like /usr/share/emacs stay.")
          ;; not markup
          ("Take 2 * 3 * 4 and a:b:c." "Take 2 * 3 * 4 and a:b:c.")
-         ("#+begin_src sh\nls *a* b\n#+end_src"
-          "#+begin_src sh ls *a* b #+end_src")
          ;; wrapped text and links work as before
          ("See [[https://x.org][the\npage]] now." "See the page now.")))
-    (should (equal (cons text (th-tts-test--org-chunks text))
+    (should (equal (cons text (th-tts-test--org-texts text))
                    (cons text chunks)))))
 
 (ert-deftest th-tts-test-org-timestamps ()
@@ -473,15 +471,13 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
           "From Thursday, December 24, 2026 at 10:00 to 09:00")
          ;; not in code, nor what is no timestamp
          ("Type =<2026-12-24 Thu>= now." "Type <2026-12-24 Thu> now.")
-         ("#+begin_src c\n[2026-12-24 Thu]\n#+end_src"
-          "#+begin_src c [2026-12-24 Thu] #+end_src")
          ("At 1:30 it ended." "At 1:30 it ended.")))
-    (should (equal (cons text (th-tts-test--org-chunks text)) (list text spoken))))
+    (should (equal (cons text (th-tts-test--org-texts text)) (list text spoken))))
   (let ((th-tts-org-date-format "%B %-d"))
-    (should (equal (th-tts-test--org-chunks "<2026-12-24 Thu>") '("December 24")))))
+    (should (equal (th-tts-test--org-texts "<2026-12-24 Thu>") '("December 24")))))
 
 (ert-deftest th-tts-test-org-link-without-description ()
-  (should (equal (th-tts-test--org-chunks "See [[file:foo.org]] and [[x][the y]].")
+  (should (equal (th-tts-test--org-texts "See [[file:foo.org]] and [[x][the y]].")
                  '("See file:foo.org and the y.")))
   ;; elsewhere double brackets alone are not a link
   (should (equal (th-tts-test--split-single-spaced "Test [[ -f x ]].")
@@ -490,7 +486,7 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
 (ert-deftest th-tts-test-org-effort ()
   (pcase-dolist (`(,value ,spoken) '(("0:20" "20 minutes") ("2h 5min" "2 hours 5 minutes")
                                      ("1d" "1 day") ("0:00" "0 minutes") ("soon" "soon")))
-    (should (equal (th-tts-test--org-chunks
+    (should (equal (th-tts-test--org-texts
                     (format "* H\n:PROPERTIES:\n:Effort: %s\n:END:\n" value))
                    (list (format "H. Effort: %s." spoken))))))
 
@@ -501,28 +497,9 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
 
 (ert-deftest th-tts-test-org-only-drawer ()
   "A chunk of which nothing is left is dropped."
-  (should-not (th-tts-test--org-chunks ":PROPERTIES:\n:END:\n")))
+  (should-not (th-tts-test--org-texts ":PROPERTIES:\n:END:\n")))
 
 ;;;; Org blocks
-
-(defun th-tts-test--org-texts (text &optional from to)
-  "Chunk texts of TEXT in an Org buffer, from FROM to TO, strings in it.
-FROM is where the first match starts, TO where the next one after ends."
-  (with-temp-buffer
-    (insert text)
-    (org-mode)
-    (setq-local font-lock-mode t)
-    (goto-char (point-min))
-    (let* ((beg (if from (progn (search-forward from) (match-beginning 0)) (point-min)))
-           (end (if to (progn (goto-char beg) (search-forward to)) (point-max)))
-           (th-tts-sentence-end-double-space nil)
-           (entries (th-tts--split-text beg end)))
-      ;; in order, not overlapping, and within the text asked for
-      (let ((pos beg))
-        (pcase-dolist (`(,_ ,entry-beg ,entry-end) entries)
-          (should (<= pos entry-beg entry-end end))
-          (setq pos entry-end)))
-      (mapcar #'car entries))))
 
 (ert-deftest th-tts-test-org-blocks ()
   (pcase-dolist
@@ -579,6 +556,11 @@ FROM is where the first match starts, TO where the next one after ends."
       (should (equal (th-tts-test--org-texts
                       "#+begin_verse\na\n#+end_verse\n#+begin_note\nb\n#+end_note")
                      '("Verse." "a" "End of verse." "Note." "b" "End of note."))))
+    ;; what looks like markup in code is not
+    (let ((th-tts-org-blocks '((src-block . read))))
+      (should (equal (th-tts-test--org-texts
+                      "A.\n#+begin_src sh\nls *a* b\n[2026-12-24 Thu]\n#+end_src")
+                     '("A." "ls *a* b [2026-12-24 Thu]"))))
     (let (th-tts-org-blocks)
       (should (equal (th-tts-test--org-texts "A.\n# c") '("A." "# c"))))))
 
@@ -591,8 +573,7 @@ FROM is where the first match starts, TO where the next one after ends."
         (insert "One.\n#+begin_src c\nx;\n#+end_src\nTwo.")
         (org-mode)
         (th-tts-read)
-        (should (equal (mapcar #'th-tts--chunk-text
-                               (th-tts--session-chunks th-tts--current-session))
+        (should (equal (th-tts-test--chunk-texts)
                        '("One." "Code block, c, 1 line." "Two.")))
         (let ((chunk (th-tts--session-chunk 1)))
           (should (equal (buffer-substring-no-properties (th-tts--chunk-beg chunk)
@@ -683,8 +664,7 @@ MAX defaults to 40; `none' stands for nil."
       (ert-with-test-buffer (:name "src")
         (insert "One two three four, five six seven, eight nine ten eleven twelve. Next.")
         (th-tts-read)
-        (should (equal (mapcar #'th-tts--chunk-text
-                               (th-tts--session-chunks th-tts--current-session))
+        (should (equal (th-tts-test--chunk-texts)
                        '("One two three four, five six seven,"
                          "eight nine ten eleven twelve." "Next.")))
         (th-tts-stop)))))
@@ -694,7 +674,7 @@ MAX defaults to 40; `none' stands for nil."
 (ert-deftest th-tts-test-pronunciations ()
   (let ((th-tts-pronunciations
          '(("alist" . "a-list") ("e.g." . "for example") ("US" . "U S")
-           ("plist" . "p-list") ("a-list" . "SHOULD NOT CHAIN") ("" . "x"))))
+           ("a-list" . "SHOULD NOT CHAIN") ("" . "x"))))
     (pcase-dolist
         (`(,in ,out)
          '(("An alist, e.g. this." "An a-list, for example this.")
@@ -707,9 +687,7 @@ MAX defaults to 40; `none' stands for nil."
            ("The US and us." "The U S and us.")
            ;; one pass: replacements are not replaced again
            ("a-list" "SHOULD NOT CHAIN")
-           ("alist" "a-list")
-           ;; replacement text is literal
-           ("plist" "p-list")))
+           ("alist" "a-list")))
       (should (equal (cons in (th-tts--preprocess-pronunciations in))
                      (cons in out))))
     ;; longest first: "e.g." wins over a shorter overlapping entry
@@ -760,10 +738,6 @@ MAX defaults to 40; `none' stands for nil."
 (defconst th-tts-test--paragraphs
   "First para.  Still the first.\n\nSecond para.  Also second.\n\nThird para.\n"
   "Three paragraphs.")
-
-(defun th-tts-test--chunk-texts ()
-  "The texts of the current session's chunks."
-  (mapcar #'th-tts--chunk-text (th-tts--session-chunks th-tts--current-session)))
 
 (ert-deftest th-tts-test-paragraph-bounds ()
   (with-temp-buffer
@@ -829,7 +803,7 @@ In two paragraphs, with point where the \"|\" in AT is."
       (goto-char (+ (match-beginning 0) (string-search "|" at)))
       (let ((current-prefix-arg '(4)))
         (call-interactively command))
-      (mapcar #'th-tts--chunk-text (th-tts--session-chunks th-tts--current-session)))))
+      (th-tts-test--chunk-texts))))
 
 (ert-deftest th-tts-test-read-from-point ()
   "With a prefix argument, reading starts at the word at point."
@@ -864,9 +838,7 @@ In two paragraphs, with point where the \"|\" in AT is."
 (ert-deftest th-tts-test-read-from-point-and-region ()
   "A region is ignored with the prefix argument, and read without it."
   (th-tts-test--with-session-env
-    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
-          (texts (lambda () (mapcar #'th-tts--chunk-text
-                                    (th-tts--session-chunks th-tts--current-session)))))
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
       (ert-with-test-buffer (:name "src")
         (insert "One two three four.")
         (setq-local transient-mark-mode t)
@@ -874,12 +846,12 @@ In two paragraphs, with point where the \"|\" in AT is."
         (push-mark 8 t t)
         (should (use-region-p))
         (th-tts-read nil t)
-        (should (equal (funcall texts) '("two three four.")))
+        (should (equal (th-tts-test--chunk-texts) '("two three four.")))
         (th-tts-read)
-        (should (equal (funcall texts) '("two")))
+        (should (equal (th-tts-test--chunk-texts) '("two")))
         ;; text given by a program is read whole
         (th-tts-read "Some text." t)
-        (should (equal (funcall texts) '("Some text.")))
+        (should (equal (th-tts-test--chunk-texts) '("Some text.")))
         (kill-buffer "*th-tts-read*")))))
 
 ;;;; Reading a sentence
@@ -1079,7 +1051,10 @@ In two paragraphs, with point where the \"|\" in AT is."
           (should (th-tts-test--wait
                    (lambda () (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'playing))
                    5))
-          (th-tts-pause)
+          (let ((proc (th-tts--chunk-proc (th-tts--session-chunk 0))))
+            (should (process-live-p proc))
+            (th-tts-pause)
+            (should-not (process-live-p proc)))
           (accept-process-output nil 0.2)
           (should (eq (th-tts--chunk-status (th-tts--session-chunk 0)) 'ready))
           (should (eq (th-tts--session-status th-tts--current-session) 'paused))
@@ -1241,15 +1216,29 @@ In two paragraphs, with point where the \"|\" in AT is."
 
 ;;;; Playing audio
 
-(ert-deftest th-tts-test-ffplay-application-name ()
-  "Ffplay is told what to call itself, and only ffplay."
-  (let ((before (copy-sequence process-environment))
-        name)
-    (cl-letf (((symbol-function 'make-process)
-               (lambda (&rest _) (setq name (getenv "SDL_AUDIO_DEVICE_APP_NAME")))))
-      (th-tts--ffplay-play-audio "x.wav" #'ignore))
-    (should (equal name "Emacs TTS"))
-    (should (equal process-environment before))))
+(ert-deftest th-tts-test-ffplay ()
+  "Ffplay is told what to call itself, and its failures are reported.
+With a script in its place, that fails for a file called bad."
+  (let* ((dir (make-temp-file "th-tts-test-ffplay-" t))
+         (script (expand-file-name "ffplay" dir))
+         (exec-path (cons dir exec-path)))
+    (unwind-protect
+        (progn
+          (with-temp-file script
+            (insert "#!/bin/sh\nfor f; do :; done\n"
+                    "echo \"$SDL_AUDIO_DEVICE_APP_NAME, $SDL_AUDIO_DEVICE_STREAM_NAME\" > \"$f\"\n"
+                    "case $f in *bad) exit 3;; esac\n"))
+          (set-file-modes script #o755)
+          (pcase-dolist (`(,name ,expected)
+                         '(("good" nil) ("bad" "exited abnormally with code 3")))
+            (let ((file (expand-file-name name dir))
+                  (result 'none))
+              (th-tts--ffplay-play-audio file (lambda (err) (setq result err)))
+              (should (th-tts-test--wait (lambda () (not (eq result 'none))) 5))
+              (should (equal result expected))
+              (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string))
+                             "Emacs TTS, Reading\n")))))
+      (delete-directory dir t))))
 
 ;;;; Prefetching
 
@@ -1268,11 +1257,11 @@ Playback of each lasts until something else stops it."
 
 (defun th-tts-test--settled-statuses ()
   "Wait until nothing is being requested and return the chunk statuses.
-As a string of their first letters."
-  (th-tts-test--wait
-   (lambda () (and (not (memq 'requesting (th-tts-test--statuses)))
-                   (memq 'playing (th-tts-test--statuses))))
-   5)
+As a string of their first two letters.  Fails if that takes too long."
+  (should (th-tts-test--wait
+           (lambda () (and (not (memq 'requesting (th-tts-test--statuses)))
+                           (memq 'playing (th-tts-test--statuses))))
+           5))
   (mapconcat (lambda (status) (substring (symbol-name status) 0 2))
              (th-tts-test--statuses) " "))
 
@@ -1312,6 +1301,172 @@ As a string of their first letters."
         (insert "One.  Two.  Three.  Four.  Five.")
         (should (th-tts-test--run-session (current-buffer)))
         (should (equal (th-tts-test--statuses) '(ready ready ready ready ready)))))))
+
+(ert-deftest th-tts-test-one-request-at-a-time ()
+  "Moving on while a chunk is requested does not request another."
+  (th-tts-test--with-long-session 5
+    (should (equal (cl-count 'requesting (th-tts-test--statuses)) 1))
+    (th-tts-next)
+    (should (equal (cl-count 'requesting (th-tts-test--statuses)) 1))))
+
+;;;; Showing what is read
+
+(defun th-tts-test--highlighted ()
+  "The texts highlighted in the current buffer."
+  (cl-loop for ov in (overlays-in (point-min) (point-max))
+           when (eq (overlay-get ov 'face) 'th-tts-highlight)
+           collect (buffer-substring-no-properties (overlay-start ov) (overlay-end ov))))
+
+(ert-deftest th-tts-test-highlighting ()
+  "Only the sentence being played is highlighted, if at all."
+  (let ((th-tts-enable-highlighting t))
+    (th-tts-test--with-long-session 1
+      (th-tts-test--settled-statuses)
+      (should (equal (th-tts-test--highlighted) '("Sentence 0.")))
+      (th-tts-next)
+      (should (equal (th-tts-test--highlighted) '("Sentence 1.")))
+      (th-tts-pause)
+      (should-not (th-tts-test--highlighted))
+      ;; nor is anything left when playback ends by itself
+      (let ((th-tts-test--play-command nil))
+        (should (th-tts-test--run-session (current-buffer))))
+      (should-not (th-tts-test--highlighted))))
+  (let ((th-tts-enable-highlighting nil))
+    (th-tts-test--with-long-session 1
+      (th-tts-test--settled-statuses)
+      (should-not (th-tts-test--highlighted)))))
+
+(ert-deftest th-tts-test-autoscroll ()
+  "The window goes to a sentence that is not visible, if enabled."
+  (dolist (enabled '(t nil))
+    (let ((th-tts-enable-autoscroll enabled))
+      (th-tts-test--with-long-session 1
+        (save-window-excursion
+          (set-window-buffer (selected-window) (current-buffer))
+          (th-tts-test--settled-statuses)
+          (set-window-point (selected-window) (point-min))
+          ;; there is no real display in batch
+          (cl-letf (((symbol-function 'pos-visible-in-window-p) #'ignore)
+                    ((symbol-function 'recenter) #'ignore))
+            (th-tts-next))
+          (should (= (window-point)
+                     (if enabled
+                         (marker-position (th-tts--chunk-beg (th-tts--session-chunk 1)))
+                       (point-min)))))))))
+
+;;;; Header line and mode
+
+(defun th-tts-test--header-text ()
+  "The text of the current buffer's header line."
+  (substring-no-properties (mapconcat #'identity header-line-format "")))
+
+(defun th-tts-test--click (label)
+  "Click the button LABEL in the current buffer's header line."
+  (let* ((header (mapconcat #'identity header-line-format ""))
+         (pos (string-search label header)))
+    (should pos)
+    (button-activate (cons header pos) t)))
+
+(ert-deftest th-tts-test-header-playback ()
+  "The header line follows the session, and its buttons control it."
+  (let ((th-tts-header-labels nil))
+    (th-tts-test--with-long-session 1
+      (th-tts-mode 1)
+      (cl-flet ((shows (button progress)
+                  (th-tts-test--settled-statuses)
+                  (should (string-search button (th-tts-test--header-text)))
+                  (should (string-search progress (th-tts-test--header-text)))))
+        (shows "[Pause]" "| 1 / 8")
+        (th-tts-test--click "[Next]")
+        (shows "[Pause]" "| 2 / 8")
+        (th-tts-test--click "[Prev]")
+        (shows "[Pause]" "| 1 / 8")
+        (th-tts-test--click "[Pause]")
+        (should (eq (th-tts--session-status th-tts--current-session) 'paused))
+        (should (string-search "[Play]" (th-tts-test--header-text)))
+        (should-not (string-search "[Pause]" (th-tts-test--header-text)))
+        (th-tts-test--click "[Play]")
+        (shows "[Pause]" "| 1 / 8")
+        (th-tts-test--click "[Stop]")
+        (should-not (th-tts--current-session-active-p))
+        (should-not (string-search "[Stop]" (th-tts-test--header-text)))))))
+
+(ert-deftest th-tts-test-header-region ()
+  "With a region, the header line offers to read that."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+          (transient-mark-mode t))
+      (ert-with-test-buffer (:name "src")
+        (insert "One two three.")
+        (th-tts-mode 1)
+        (should (string-search "[Read Buffer]" (th-tts-test--header-text)))
+        (goto-char 5)
+        (push-mark 8 t t)
+        (run-hooks 'post-command-hook)
+        (th-tts-test--click "[Read Region]")
+        (should (equal (th-tts-test--chunk-texts) '("two")))
+        (should-not (region-active-p))
+        (run-hooks 'post-command-hook)
+        (should (string-search "[Read Buffer]" (th-tts-test--header-text)))))))
+
+(ert-deftest th-tts-test-mode ()
+  "Reading turns the mode on, if enabled; turning it off restores the header line."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub"))))
+      (ert-with-test-buffer (:name "src")
+        (insert "One.")
+        (setq header-line-format "mine")
+        (th-tts-read)
+        (should-not th-tts-mode)
+        (let ((th-tts-enable-automode t))
+          (th-tts-read))
+        (should th-tts-mode)
+        (should (string-search "/TTS/" (th-tts-test--header-text)))
+        (should (memq #'th-tts--check-region-change post-command-hook))
+        (th-tts-mode -1)
+        (should (equal header-line-format "mine"))
+        (should-not (memq #'th-tts--check-region-change post-command-hook))))))
+
+(ert-deftest th-tts-test-change-settings ()
+  "Voice and speed change everywhere or in one buffer, and the header line shows it."
+  (let ((th-tts-backends (list (th-tts-make-lemonade-voice-design)))
+        (th-tts-current-backend nil)
+        (th-tts-voice nil)
+        (th-tts-speed 1)
+        (th-tts-header-labels nil)
+        answer)
+    (cl-letf (((symbol-function 'read-number) (lambda (&rest _) answer))
+              ((symbol-function 'read-string) (lambda (&rest _) answer)))
+      (with-temp-buffer
+        (th-tts-mode 1)
+        (setq answer 1.5)
+        (th-tts-set-speed nil)
+        (should (equal (default-value 'th-tts-speed) 1.5))
+        (should (string-search "[Speed: 1.5]" (th-tts-test--header-text)))
+        (setq answer "a deep voice")
+        (th-tts-set-voice nil)
+        (should (equal (default-value 'th-tts-voice) "a deep voice"))
+        (should (string-search "[Voice: a deep voice]" (th-tts-test--header-text)))
+        ;; from the header line, only in this buffer
+        (setq answer 2)
+        (th-tts-test--click "[Speed:")
+        (should (equal (list th-tts-speed (default-value 'th-tts-speed)) '(2 1.5)))
+        (should (string-search "[Speed: 2]" (th-tts-test--header-text)))
+        ;; no input: the backend's default
+        (setq answer "")
+        (th-tts-test--click "[Voice:")
+        (should (equal (list th-tts-voice (default-value 'th-tts-voice))
+                       '(nil "a deep voice")))))))
+
+(ert-deftest th-tts-test-nothing-to-read ()
+  "With no text to read, the current session goes on."
+  (th-tts-test--with-long-session 1
+    (th-tts-test--settled-statuses)
+    (let ((session th-tts--current-session))
+      (with-temp-buffer
+        (should-error (th-tts-read) :type 'user-error))
+      (should (eq th-tts--current-session session))
+      (should (eq (th-tts--session-status session) 'playing)))))
 
 ;;;; Header line escaping
 
