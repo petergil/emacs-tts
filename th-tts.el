@@ -219,21 +219,24 @@ see `th-tts-sentence-end-double-space'."
   (concat "\\(?:" (rx (or bol (any " \t(\"'“‘[«"))) "\\)")
   "Regexp for what may precede an abbreviation.")
 
-(defvar th-tts--abbreviations-regexp-cache nil
-  "Cons of a copy of `th-tts-abbreviations' and the regexp made from it.")
+(defvar th-tts--regexp-cache nil
+  "Alist from function to (LIST . REGEXP), see `th-tts--cached-regexp'.")
 
-(defun th-tts--abbreviations-regexp ()
-  "Return a regexp matching any of `th-tts-abbreviations' and its period.
-It is kept until the option changes: making it for every sentence created
-so much garbage that collecting it took most of the time of splitting a
-long text."
-  (unless (equal (car th-tts--abbreviations-regexp-cache) th-tts-abbreviations)
-    (setq th-tts--abbreviations-regexp-cache
-          ;; a copy, to notice changes made to the list in place
-          (cons (copy-sequence th-tts-abbreviations)
-                (concat th-tts--word-boundary-before
-                        (regexp-opt th-tts-abbreviations) "\\."))))
-  (cdr th-tts--abbreviations-regexp-cache))
+(defun th-tts--cached-regexp (function list)
+  "Return the regexp that FUNCTION, a symbol, makes from LIST.
+It is kept until LIST changes: making a regexp from a long list for every
+sentence creates so much garbage that collecting it can take most of the
+time of splitting a long text."
+  (let ((cached (alist-get function th-tts--regexp-cache)))
+    (unless (and cached (equal (car cached) list))
+      ;; a copy, to notice changes made to the list in place
+      (setq cached (cons (copy-tree list) (funcall function list)))
+      (setf (alist-get function th-tts--regexp-cache) cached))
+    (cdr cached)))
+
+(defun th-tts--abbreviations-regexp (abbreviations)
+  "Return a regexp matching any of ABBREVIATIONS and its period."
+  (concat th-tts--word-boundary-before (regexp-opt abbreviations) "\\."))
 
 (defun th-tts--abbreviation-before-point-p ()
   "Return non-nil if the period just before point ends an abbreviation.
@@ -242,7 +245,9 @@ See `th-tts-abbreviations'."
         (bol (line-beginning-position)))
     (and (eq (char-before) ?.)
          (or (and th-tts-abbreviations
-                  (looking-back (th-tts--abbreviations-regexp) bol))
+                  (looking-back (th-tts--cached-regexp #'th-tts--abbreviations-regexp
+                                                       th-tts-abbreviations)
+                                bol))
              ;; single letters with periods: e.g. i.e. U.S. J.
              (looking-back (concat th-tts--word-boundary-before (rx (+ alpha "."))) bol)
              ;; a list number: "1." alone at the start of a line
@@ -485,27 +490,32 @@ To be matched with `case-fold-search' nil and the standard syntax table."
                        written "")
             (if (funcall word-char (aref written (1- (length written)))) "\\b" ""))))
 
+(defun th-tts--pronunciations-regexp (pronunciations)
+  "Return a regexp matching any word in PRONUNCIATIONS, or nil if it has none.
+Longer words come first.  See `th-tts--pronunciation-regexp'."
+  (when-let* ((words (remove "" (mapcar #'car pronunciations))))
+    (mapconcat #'th-tts--pronunciation-regexp
+               (sort words :key #'length :reverse t)
+               "\\|")))
+
 (defun th-tts--preprocess-pronunciations (text)
   "Replace words in TEXT as `th-tts-pronunciations' says."
-  (let ((entries (sort (seq-remove (lambda (e) (string-empty-p (car e)))
-                                   th-tts-pronunciations)
-                       :key (lambda (e) (- (length (car e)))))))
-    (if (null entries)
-        text
+  (if-let* ((regexp (th-tts--cached-regexp #'th-tts--pronunciations-regexp
+                                           th-tts-pronunciations)))
       (let ((case-fold-search nil))
         (with-syntax-table (standard-syntax-table)
           (replace-regexp-in-string
-           (mapconcat (lambda (e) (th-tts--pronunciation-regexp (car e)))
-                      entries "\\|")
+           regexp
            (lambda (match)
-             ;; an exact entry first, then one matching without case
-             (or (cdr (assoc match entries))
-                 (cdr (seq-find (lambda (e)
-                                  (and (string= (car e) (downcase (car e)))
-                                       (string= (car e) (downcase match))))
-                                entries))
+             ;; an exact entry first, then one matching without case, which
+             ;; is written in lower case
+             (or (cdr (assoc match th-tts-pronunciations))
+                 (cdr (assoc (downcase match) th-tts-pronunciations))
+                 ;; a few letters, such as the micro sign, change when
+                 ;; converted to upper case and back
                  match))
-           text t t))))))
+           text t t)))
+    text))
 
 (defun th-tts--trim-bounds (beg end)
   "Return (BEG . END) without the whitespace at either end between them."

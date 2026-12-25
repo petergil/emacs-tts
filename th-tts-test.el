@@ -335,7 +335,7 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
 (ert-deftest th-tts-test-abbreviations-regexp-is-reused ()
   "The regexp is made once, and again only when the list changes."
   (let ((th-tts-abbreviations (list "Foo"))
-        (th-tts--abbreviations-regexp-cache nil)
+        (th-tts--regexp-cache nil)
         (text "A Foo. bar. A Baz. bar. End.")
         (made 0))
     (cl-letf* ((regexp-opt (symbol-function 'regexp-opt))
@@ -719,9 +719,32 @@ MAX defaults to 40; `none' stands for nil."
     ;; a backslash in the replacement is not a back-reference
     (let ((th-tts-pronunciations '(("foo" . "a\\1b"))))
       (should (equal (th-tts--preprocess-pronunciations "foo") "a\\1b")))
+    ;; micro sign, whose upper case has another lower case: \u039C, \u03BC
+    (let ((th-tts-pronunciations '(("\u00B5s" . "microseconds"))))
+      (should (equal (th-tts--preprocess-pronunciations "5 \u00B5s, 5 \u039CS")
+                     "5 microseconds, 5 \u039CS")))
     ;; nothing configured: unchanged
     (let ((th-tts-pronunciations nil))
       (should (equal (th-tts--preprocess-pronunciations "alist") "alist")))))
+
+(ert-deftest th-tts-test-pronunciations-regexp-is-reused ()
+  "The regexp is made once, and again only when the list changes."
+  (let ((th-tts-pronunciations (list (cons "foo" "x") (cons "Bar" "y")))
+        (th-tts--regexp-cache nil)
+        (made 0))
+    (cl-letf* ((make (symbol-function 'th-tts--pronunciations-regexp))
+               ((symbol-function 'th-tts--pronunciations-regexp)
+                (lambda (list) (cl-incf made) (funcall make list))))
+      (dotimes (_ 2)
+        (should (equal (th-tts--preprocess-pronunciations "Foo bar Bar baz") "x bar y baz")))
+      (should (= made 1))
+      ;; changed in place, both the word and what to say
+      (setcar (car th-tts-pronunciations) "baz")
+      (setcdr (cadr th-tts-pronunciations) "z")
+      (should (equal (th-tts--preprocess-pronunciations "Foo bar Bar baz") "Foo bar z x"))
+      (should (= made 2))
+      (let ((th-tts-pronunciations nil))
+        (should (equal (th-tts--preprocess-pronunciations "Foo") "Foo"))))))
 
 (ert-deftest th-tts-test-pronunciations-in-chunks ()
   "Pronunciations apply to the text sent, not the chunk positions, buffer-locally."
