@@ -241,17 +241,28 @@ time of splitting a long text."
 (defun th-tts--abbreviation-before-point-p ()
   "Return non-nil if the period just before point ends an abbreviation.
 See `th-tts-abbreviations'."
-  (let ((case-fold-search t)
-        (bol (line-beginning-position)))
-    (and (eq (char-before) ?.)
-         (or (and th-tts-abbreviations
-                  (looking-back (th-tts--cached-regexp #'th-tts--abbreviations-regexp
-                                                       th-tts-abbreviations)
-                                bol))
-             ;; single letters with periods: e.g. i.e. U.S. J.
-             (looking-back (concat th-tts--word-boundary-before (rx (+ alpha "."))) bol)
-             ;; a list number: "1." alone at the start of a line
-             (looking-back (rx bol (* blank) (+ digit) ".") bol)))))
+  (when (eq (char-before) ?.)
+    (let* ((case-fold-search t)
+           (bol (line-beginning-position))
+           ;; Search no further back than needed: from every sentence to the
+           ;; start of the line is slow if a long text is all on one line
+           (limit (lambda (length) (max bol (- (point) length)))))
+      (or (and th-tts-abbreviations
+               (looking-back (th-tts--cached-regexp #'th-tts--abbreviations-regexp
+                                                    th-tts-abbreviations)
+                             ;; with the period and what is before the word
+                             (funcall limit (+ 2 (apply #'max (mapcar #'length
+                                                                      th-tts-abbreviations))))))
+          ;; single letters with periods: e.g. i.e. U.S. J.
+          (looking-back (concat th-tts--word-boundary-before (rx (+ alpha ".")))
+                        (funcall limit (1+ (save-excursion
+                                             (- (skip-chars-backward "[:alpha:]." bol))))))
+          ;; a list number: "1." alone at the start of a line
+          (let ((pos (point)))
+            (save-excursion
+              (goto-char bol)
+              (and (looking-at (rx (* blank) (+ digit) "."))
+                   (= (match-end 0) pos))))))))
 
 (defun th-tts--sentence-continues-p ()
   "Return non-nil if the sentence ending at point continues past it.

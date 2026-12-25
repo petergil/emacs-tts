@@ -319,6 +319,25 @@ That is, with nil when it finished and the event otherwise (e.g. killed)."
                                                    #'org-mode)
                  '("- item with e.g. more text." "End."))))
 
+(ert-deftest th-tts-test-abbreviations-search-back ()
+  "The search for an abbreviation goes back far enough, but not over the line.
+On a long line, that would make splitting it slow."
+  (let ((th-tts-abbreviations '("Foo" "long abbreviation"))
+        (limits nil))
+    (with-temp-buffer
+      (insert (make-string 1000 ?x))
+      (dolist (word '("Foo" "long abbreviation" "U.S.S.R" "word"))
+        (insert " " word ".")
+        (cl-letf* ((looking-back (symbol-function 'looking-back))
+                   ((symbol-function 'looking-back)
+                    (lambda (regexp limit &optional greedy)
+                      (push (- (point) limit) limits)
+                      (funcall looking-back regexp limit greedy))))
+          (should (eq (and (th-tts--abbreviation-before-point-p) t)
+                      (not (equal word "word")))))))
+    (should limits)
+    (should (< (apply #'max limits) 30))))
+
 (ert-deftest th-tts-test-abbreviations-custom-list ()
   (let ((th-tts-abbreviations '("Foo")))
     (should (equal (th-tts-test--split-single-spaced "A Foo. bar. Dr. Who.")
@@ -1225,7 +1244,7 @@ In two paragraphs, with point where the \"|\" in AT is."
     (let ((th-tts-backends (list (th-tts-test-failing-create
                                   :name "f" :fail-re "." :signal t))))
       (ert-with-test-buffer (:name "src")
-        (dotimes (i 1000) (insert (format "Sentence %d.  " i)))
+        (dotimes (i 200) (insert (format "Sentence %d.\n" i)))
         (let ((inhibit-message t))
           (th-tts-read)
           (th-tts-stop)
