@@ -1043,22 +1043,36 @@ text, and empty input selects the backend's default voice."
   (th-tts-server-start (th-tts--backend)))
 
 ;;;###autoload
-(defun th-tts-read (&optional text)
+(defun th-tts-read (&optional text from-point)
   "Read out loud the provided TEXT, the selected region, or the entire buffer.
+With prefix argument FROM-POINT, read from the start of the word at point
+to the end of the buffer instead, ignoring the region.
 The text is split into sentences and played sequentially as audio chunks become
 available."
-  (interactive)
+  (interactive (list nil current-prefix-arg))
   (save-current-buffer
     (when text
       (set-buffer (get-buffer-create "*th-tts-read*"))
       (setq-local th-tts-enable-automode t)
       (erase-buffer)
       (insert text))
-    (let ((beg (if (use-region-p) (region-beginning) (point-min)))
-          (end (if (use-region-p) (region-end) (point-max))))
-      (when (use-region-p)
-        (deactivate-mark))
-      (th-tts--read-range beg end))))
+    (cond ((and from-point (not text))
+           (th-tts--read-range (th-tts--word-start) (point-max)))
+          ((use-region-p)
+           (let ((beg (region-beginning))
+                 (end (region-end)))
+             (deactivate-mark)
+             (th-tts--read-range beg end)))
+          (t (th-tts--read-range (point-min) (point-max))))))
+
+(defun th-tts--word-start ()
+  "Return the start of the word at point, or point if it is not on a word.
+A word is anything between whitespace, so that hyphenated words, URLs and
+markup such as =code= are read whole."
+  (save-excursion
+    (unless (looking-at-p (rx (or (any " \t\n\r") eos)))
+      (skip-chars-backward "^ \t\n\r"))
+    (point)))
 
 (defun th-tts--unit-bounds (forward backward &optional previous)
   "Return (BEG . END) of the text unit at point.
@@ -1101,13 +1115,15 @@ non-nil the previous one.  At the end of the buffer it is the last one."
                          previous)))
 
 ;;;###autoload
-(defun th-tts-read-paragraph ()
+(defun th-tts-read-paragraph (&optional from-point)
   "Read out loud the paragraph at point.
+With prefix argument FROM-POINT, start from the word at point.
 See `th-tts--paragraph-bounds' for which paragraph that is.  An active
 region is ignored."
-  (interactive)
+  (interactive "P")
   (pcase-let ((`(,beg . ,end) (th-tts--paragraph-bounds)))
-    (th-tts--read-range beg end)))
+    ;; Between paragraphs, point is before the one to read
+    (th-tts--read-range (if from-point (max beg (th-tts--word-start)) beg) end)))
 
 ;;;###autoload
 (defun th-tts-read-sentence (&optional previous)

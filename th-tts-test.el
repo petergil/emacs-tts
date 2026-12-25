@@ -791,6 +791,74 @@ MAX defaults to 40; `none' stands for nil."
           (button-activate (cons left pos) t)
           (should (equal (th-tts-test--chunk-texts) '("Third para."))))))))
 
+;;;; Reading from point
+
+(defun th-tts-test--read-from (at command)
+  "Texts read by COMMAND, called with a prefix argument at the string AT.
+In two paragraphs, with point where the \"|\" in AT is."
+  (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+        (th-tts-sentence-end-double-space nil))
+    (ert-with-test-buffer (:name "src")
+      (insert "One two-three four. Five six.\n\nSeven eight.\n")
+      (text-mode)
+      (goto-char (point-min))
+      (search-forward (string-replace "|" "" at))
+      (goto-char (+ (match-beginning 0) (string-search "|" at)))
+      (let ((current-prefix-arg '(4)))
+        (call-interactively command))
+      (mapcar #'th-tts--chunk-text (th-tts--session-chunks th-tts--current-session)))))
+
+(ert-deftest th-tts-test-read-from-point ()
+  "With a prefix argument, reading starts at the word at point."
+  (th-tts-test--with-session-env
+    (pcase-dolist
+        (`(,at . ,texts)
+         '(("two-th|ree" "two-three four." "Five six." "Seven eight.")
+           ("|two-three" "two-three four." "Five six." "Seven eight.")
+           ;; on the space after a word: the next one
+           ("two-three| " "four." "Five six." "Seven eight.")
+           ("|One" "One two-three four." "Five six." "Seven eight.")
+           ("six.|\n" "Seven eight.")
+           ("ei|ght" "eight.")))
+      (should (equal (cons at (th-tts-test--read-from at #'th-tts-read))
+                     (cons at texts))))))
+
+(ert-deftest th-tts-test-read-paragraph-from-point ()
+  (th-tts-test--with-session-env
+    (pcase-dolist
+        (`(,at . ,texts)
+         '(("two-th|ree" "two-three four." "Five six.")
+           ("|One" "One two-three four." "Five six.")
+           ;; on the blank line: all of the next paragraph
+           ("\n|\nSeven" "Seven eight.")
+           ("ei|ght" "eight.")))
+      (should (equal (cons at (th-tts-test--read-from at #'th-tts-read-paragraph))
+                     (cons at texts))))
+    ;; nothing left in the paragraph
+    (should-error (th-tts-test--read-from "six.|\n" #'th-tts-read-paragraph)
+                  :type 'user-error)))
+
+(ert-deftest th-tts-test-read-from-point-and-region ()
+  "A region is ignored with the prefix argument, and read without it."
+  (th-tts-test--with-session-env
+    (let ((th-tts-backends (list (th-tts-test-stub-create :name "stub")))
+          (texts (lambda () (mapcar #'th-tts--chunk-text
+                                    (th-tts--session-chunks th-tts--current-session)))))
+      (ert-with-test-buffer (:name "src")
+        (insert "One two three four.")
+        (setq-local transient-mark-mode t)
+        (goto-char 5)
+        (push-mark 8 t t)
+        (should (use-region-p))
+        (th-tts-read nil t)
+        (should (equal (funcall texts) '("two three four.")))
+        (th-tts-read)
+        (should (equal (funcall texts) '("two")))
+        ;; text given by a program is read whole
+        (th-tts-read "Some text." t)
+        (should (equal (funcall texts) '("Some text.")))
+        (kill-buffer "*th-tts-read*")))))
+
 ;;;; Reading a sentence
 
 (defconst th-tts-test--sentences
