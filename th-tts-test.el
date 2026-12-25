@@ -512,6 +512,31 @@ In modes with their own idea of a sentence, that is used."
       (setq-local forward-sentence-function (lambda (&optional _) (forward-line 50)))
       (should (= (length (th-tts--split-text (point-min) (point-max))) 3)))))
 
+(ert-deftest th-tts-test-same-sentences-as-emacs ()
+  "The faster `forward-sentence' finds the same sentences as that of Emacs.
+It repeats some of its code: if this fails with a new version of Emacs,
+compare `th-tts--forward-sentence-1' to `forward-sentence-default-function'."
+  (dolist (mode '(text-mode org-mode emacs-lisp-mode))
+    (dolist (double-space '(nil t))
+      (dolist (text '("One. Two.  Three?  Four! (Five.) \"Six.\" Seven  or\neight. Nine"
+                      "  Indented. Wrapped\n  over lines.  \n \t\nNext one. \n\n\nLast.\n\n"
+                      "- item\n- item two. More\n  of it.\n\n  1. Nested. Yes.\n* Head. Line\nBody."
+                      ";; Comment. More.\n;;\n;; Next.\n(defun f () \"Do. It.\")\n\f\nEnd…  Dr. Who."))
+        (with-temp-buffer
+          (insert text)
+          (funcall mode)
+          ;; as prompts in shell buffers have; Org's parser does not take them
+          (unless (eq mode 'org-mode)
+            (put-text-property 8 20 'field 'prompt))
+          (let* ((th-tts-sentence-end-double-space double-space)
+                 (split (lambda () (th-tts--split-text (point-min) (point-max))))
+                 (fast (funcall split)))
+            ;; any other function is called rather than imitated
+            (setq-local forward-sentence-function
+                        (lambda (&optional arg) (forward-sentence-default-function arg)))
+            (should (equal (list mode double-space fast)
+                           (list mode double-space (funcall split))))))))))
+
 (ert-deftest th-tts-test-org-link-without-description ()
   (should (equal (th-tts-test--org-texts "See [[file:foo.org]] and [[x][the y]].")
                  '("See file:foo.org and the y.")))
