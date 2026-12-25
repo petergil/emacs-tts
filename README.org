@@ -106,7 +106,7 @@ And its packaging into a container is provided by: https://github.com/remsky/Kok
 
 ** Installation
 
-Put =th-tts.el= and =th-tts-backend.el= in your =load-path= and
+Put =th-tts.el=, =th-tts-backend.el= and =th-tts-org.el= in your =load-path= and
 =(require 'th-tts)=.
 
 ** License
